@@ -7,9 +7,87 @@ const router: IRouter = Router();
 let ratesCache: { data: Record<string, number>; timestamp: number; source: string } | null = null;
 const RATES_TTL = 30 * 60 * 1000;
 
-let calendarCache: { data: any[]; timestamp: number } | null = null;
+let calendarCache: { data: any[]; timestamp: number; source: string } | null = null;
+let actualsCache: { data: Record<string, string>; timestamp: number } | null = null;
 const CALENDAR_TTL = 5 * 60 * 1000; // 5 minutes — keep data fresh (actuals release throughout the day)
+const ACTUALS_TTL = 3 * 60 * 1000; // 3 minutes — actuals update frequently during news hours
 
+const BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+// ── FF Website Scraper (extracts actual values from embedded JSON) ─────────────
+async function scrapeFFWebsiteActuals(): Promise<Record<string, string>> {
+  try {
+    const resp = await fetch("https://www.forexfactory.com/calendar/", {
+      headers: {
+        "User-Agent": BROWSER_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.5",
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!resp.ok) return {};
+    const html = await resp.text();
+    if (!html || html.length < 10000) return {};
+
+    // FF embeds each event as a flat JSON object in the HTML.
+    // We locate them via the unique "dateline" field (unix timestamp), then
+    // bracket-match to extract the full object and JSON.parse it.
+    const actuals: Record<string, string> = {};
+    const datelineRe = /"dateline":(\d{10})/g;
+    let dm: RegExpExecArray | null;
+    while ((dm = datelineRe.exec(html)) !== null) {
+      const pos = dm.start();
+      // Find object start {
+      let depth = 0, objStart = pos;
+      for (let i = pos; i >= Math.max(0, pos - 2000); i--) {
+        if (html[i] === "}") depth++;
+        else if (html[i] === "{") {
+          if (depth === 0) { objStart = i; break; }
+          depth--;
+        }
+      }
+      // Find object end }
+      depth = 0;
+      let objEnd = pos;
+      for (let i = pos; i < Math.min(html.length, pos + 2000); i++) {
+        if (html[i] === "{") depth++;
+        else if (html[i] === "}") {
+          if (depth === 0) { objEnd = i + 1; break; }
+          depth--;
+        }
+      }
+      try {
+        const ev = JSON.parse(html.slice(objStart, objEnd));
+        const actual = (ev.actual || "").trim();
+        if (!actual) continue;
+        const dateISO = new Date((ev.dateline || 0) * 1000).toISOString().slice(0, 10);
+        const key = `${ev.name}|${ev.currency}|${dateISO}`;
+        actuals[key] = JSON.stringify({
+          actual,
+          forecast: ev.forecast || "",
+          previous: ev.previous || "",
+          impactName: ev.impactName || "",
+          date: ev.date || "",
+        });
+      } catch {}
+    }
+    return actuals;
+  } catch {
+    return {};
+  }
+}
+
+async function getActuals(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (actualsCache && (now - actualsCache.timestamp) < ACTUALS_TTL) {
+    return actualsCache.data;
+  }
+  const data = await scrapeFFWebsiteActuals();
+  actualsCache = { data, timestamp: now };
+  return data;
+}
+
+// ── FF JSON API (structure: title, country, date, impact, forecast, previous) ─────
 async function fetchCalendarWeek(week: "thisweek" | "nextweek"): Promise<any[]> {
   const urls = [
     `https://nfs.faireconomy.media/ff_calendar_${week}.json`,
@@ -18,10 +96,13 @@ async function fetchCalendarWeek(week: "thisweek" | "nextweek"): Promise<any[]> 
   for (const url of urls) {
     try {
       const resp = await fetch(url, {
-        headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0 JJNexusPro/2.0" },
+        headers: { "Accept": "application/json, text/plain, */*", "User-Agent": BROWSER_UA },
         signal: AbortSignal.timeout(12000),
       });
       if (!resp.ok) continue;
+      // Validate content-type to avoid HTML rate-limit pages
+      const ct = resp.headers.get("content-type") || "";
+      if (!ct.includes("json")) continue;
       const data = await resp.json();
       if (Array.isArray(data) && data.length > 0) return data;
     } catch {}
@@ -29,23 +110,72 @@ async function fetchCalendarWeek(week: "thisweek" | "nextweek"): Promise<any[]> 
   throw new Error(`Calendar ${week} unavailable`);
 }
 
-async function getCalendarData(): Promise<any[]> {
+// Normalize impact to FF standard (HIGH/MEDIUM/LOW)
+function normalizeImpact(impact: string): string {
+  const i = (impact || "").toLowerCase();
+  if (i.includes("high") || i.includes("red")) return "HIGH";
+  if (i.includes("med") || i.includes("orange") || i.includes("yel")) return "MEDIUM";
+  return "LOW";
+}
+
+async function getCalendarData(force = false): Promise<any[]> {
   const now = Date.now();
-  if (calendarCache && (now - calendarCache.timestamp) < CALENDAR_TTL) {
+  if (!force && calendarCache && (now - calendarCache.timestamp) < CALENDAR_TTL) {
     return calendarCache.data;
   }
 
-  // Fetch this week + next week in parallel, combine and sort
-  const [thisWeek, nextWeek] = await Promise.allSettled([
-    fetchCalendarWeek("thisweek"),
-    fetchCalendarWeek("nextweek"),
+  // Fetch calendar structure (JSON API) + actuals (website scrape) in parallel
+  const [calResult, actuals] = await Promise.all([
+    Promise.allSettled([fetchCalendarWeek("thisweek"), fetchCalendarWeek("nextweek")]),
+    getActuals(),
   ]);
 
   const combined: any[] = [];
-  if (thisWeek.status === "fulfilled") combined.push(...thisWeek.value);
-  if (nextWeek.status === "fulfilled") combined.push(...nextWeek.value);
+  let source = "fallback";
+  if (calResult[0].status === "fulfilled") combined.push(...calResult[0].value);
+  if (calResult[1].status === "fulfilled") combined.push(...calResult[1].value);
+  if (combined.length > 0) source = "ff-api";
 
   if (combined.length === 0) throw new Error("Calendar data unavailable");
+
+  // Merge actuals from website scrape into JSON API data
+  let mergedActuals = 0;
+  for (const ev of combined) {
+    if (ev.actual) continue; // already has actual from JSON (unlikely but handle it)
+    const evDate = new Date(ev.date).toISOString().slice(0, 10);
+    // Primary key: title|country|date
+    let key = `${ev.title}|${ev.country}|${evDate}`;
+    let scraped = actuals[key];
+    // Fallback: try the date 1 day off (timezone edge cases between JSON API and website)
+    if (!scraped) {
+      const d = new Date(ev.date);
+      d.setDate(d.getDate() - 1);
+      key = `${ev.title}|${ev.country}|${d.toISOString().slice(0, 10)}`;
+      scraped = actuals[key];
+    }
+    if (!scraped) {
+      const d2 = new Date(ev.date);
+      d2.setDate(d2.getDate() + 1);
+      key = `${ev.title}|${ev.country}|${d2.toISOString().slice(0, 10)}`;
+      scraped = actuals[key];
+    }
+    // Last resort: match by title+country only (if unique)
+    if (!scraped) {
+      const titleCountry = `${ev.title}|${ev.country}|`;
+      const candidates = Object.keys(actuals).filter(k => k.startsWith(titleCountry));
+      if (candidates.length === 1) scraped = actuals[candidates[0]];
+    }
+    if (scraped) {
+      try {
+        const parsed = JSON.parse(scraped);
+        ev.actual = parsed.actual || "";
+        if (parsed.impactName) ev.impact = normalizeImpact(parsed.impactName);
+        mergedActuals++;
+      } catch {}
+    }
+  }
+
+  if (mergedActuals > 0) source = `ff-api+actuals(${mergedActuals})`;
 
   // Sort by date ascending
   combined.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
@@ -59,13 +189,16 @@ async function getCalendarData(): Promise<any[]> {
     return true;
   });
 
-  calendarCache = { data: deduped, timestamp: now };
+  calendarCache = { data: deduped, timestamp: now, source };
   return deduped;
 }
 
-router.get("/calendar", async (_req, res) => {
+router.get("/calendar", async (req, res) => {
   try {
-    res.json(await getCalendarData());
+    const force = req.query.force === "true";
+    const data = await getCalendarData(force);
+    const meta = calendarCache ? { source: calendarCache.source, actualsCount: data.filter(e => e.actual).length, total: data.length } : {};
+    res.json({ events: data, _meta: meta });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

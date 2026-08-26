@@ -360,6 +360,7 @@ export default function EconomicCalendar() {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [dataSource, setDataSource] = useState<'live' | 'fallback'>('live');
+  const [calendarMeta, setCalendarMeta] = useState<{ source?: string; actualsCount?: number; total?: number }>({});
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [currencyFilter, setCurrencyFilter] = useState<string>('ALL');
   const [impactFilter, setImpactFilter] = useState<string>('ALL');
@@ -391,12 +392,14 @@ export default function EconomicCalendar() {
         signal: AbortSignal.timeout(20000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const raw = await res.json();
+      // Handle new { events, _meta } response format
+      const data = Array.isArray(raw) ? raw : (raw.events || []);
+      const meta = raw._meta || {};
+      if (meta.source) setCalendarMeta(meta);
       if (!Array.isArray(data) || data.length === 0) throw new Error('Empty response');
       setEvents(data.map((ev: any) => ({
         ...ev,
-        // Normalize country to uppercase 3-letter code; ForexFactory sometimes
-        // uses "All" for multi-country events (OPEC, World Bank) — map to 'WORLD'
         country: (() => {
           const c = (ev.country || '').trim();
           if (!c || c.toLowerCase() === 'all') return 'WORLD';
@@ -584,7 +587,19 @@ export default function EconomicCalendar() {
             <div>
               <h1 className="font-serif text-lg text-[var(--gold)] font-bold tracking-widest leading-none">ECONOMIC CALENDAR</h1>
               <p className="text-xs text-gray-500 mt-0.5 leading-none">
-                {dataSource === 'live' ? '● Live — ForexFactory' : '⚠ Estimated — ForexFactory unavailable'}&nbsp;·&nbsp;Auto-refresh every 5 min
+                {dataSource === 'live'
+                  ? <span className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      Live · {calendarMeta.source || 'ForexFactory'}
+                      {calendarMeta.actualsCount !== undefined && (
+                        <span className="text-emerald-500/80">{calendarMeta.actualsCount}/{calendarMeta.total} released</span>
+                      )}
+                    </span>
+                  : <span className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                      Estimated — API unavailable
+                    </span>}
+                &nbsp;·&nbsp;Auto-refresh 5m
               </p>
             </div>
           </div>
