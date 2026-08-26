@@ -15,18 +15,55 @@ import { calculateDollarPnl, calculateRiskReward, calculateTradePips, getPipSize
 const FALLBACK_BENCH = { winRate: 67.3, profitFactor: 2.18, netPips: 9560, maxDD: 8.4, sharpe: 1.87, expectancy: 26.96, totalTrades: 457, source: '19mo Alchemist X baseline' };
 const BENCH = FALLBACK_BENCH;
 const PAIRS = ['XAUUSD','EURUSD','GBPUSD','USDJPY','GBPJPY','AUDUSD','NZDUSD','USDCHF','USDCAD','NAS100','US30','SPX500','BTCUSD','ETHUSD'];
-const STRATEGIES = ['Alchemist SMC','OB + FVG','OB Only','FVG Only','Liquidity Sweep + OB','CHoCH + OB + FVG','Breakout Retest','Scalp'];
+const STRATEGIES = ['SNRC1','SNRC2','QMC','QMR','QM Failed (Tak Cantik)','DMD Type 1','DMD Type 2','BSD Entry'];
 const SESSIONS_LIST = ['London Open','London Session','NY Open','NY Session','London-NY Overlap','Asian Session'];
 const EMOTIONS = ['Confident','Neutral','Cautious','Excited','Fearful','Frustrated','Calm'];
 const GRADES = ['A+','A','B','C'];
-const CONFLUENCE_ITEMS = ['HTF Structure','OB','FVG','Liquidity Swept','CHoCH','Kill Zone'];
-const CHECKLIST_ITEMS = [
-  'Daily/Weekly bias clear','Price in premium/discount zone','Liquidity swept at zone',
-  'CHoCH confirmed on entry TF','Valid Order Block at entry','FVG present (confirmation)',
-  'London or NY kill zone','DXY aligned (USD pairs)','No major news in 30min',
-  'Risk:Reward ≥ 2:1','SL behind structure','Account risk ≤ 2%',
+// ── MSNR Confluence System ──────────────────────────────────────────────────
+const MSNR_CONFLUENCES = [
+  // Core Market Structure
+  { id: 'rbr_dbd',       label: 'RBR / DBD',         cat: 'structure',  icon: '📈', desc: 'Rally-Base-Rally or Drop-Base-Drop confirmed' },
+  { id: 'hh_hl',         label: 'HH/HL or LH/LL',     cat: 'structure',  icon: '📊', desc: 'Higher Highs/Lows or Lower Highs/Lows trending' },
+  // Key Level Geometry
+  { id: 'v_formation',   label: 'V-Formation',        cat: 'geometry',   icon: '🔻', desc: 'Sharp V-shape signals strong local support' },
+  { id: 'a_formation',   label: 'A-Formation',        cat: 'geometry',   icon: '🔺', desc: 'Sharp A-shape signals strong local resistance' },
+  // Fantastic 5 Setups
+  { id: 'snrc1',         label: 'SNRC1',              cat: 'setup',      icon: '⚡', desc: 'Continuation at fresh RBR/DBD + V/A level' },
+  { id: 'snrc2',         label: 'SNRC2',              cat: 'setup',      icon: '🔥', desc: 'Deep pullback + engulfing at structural level' },
+  { id: 'qmc',           label: 'QMC',                cat: 'setup',      icon: '🎯', desc: 'Quasimodo Continuation — break & return to shoulder' },
+  { id: 'qmr',           label: 'QMR',                cat: 'setup',      icon: '🔄', desc: 'Quasimodo Reversal — major structure break' },
+  // Execution Filters
+  { id: 'dmd',           label: 'DMD Confirmed',      cat: 'execution',  icon: '💪', desc: 'Double Maru Direction — back-to-back Marubozu' },
+  { id: 'fresh_zone',    label: 'Fresh Zone',         cat: 'execution',  icon: '✨', desc: 'Untouched key structure with pending institutional orders' },
+  { id: 'dz_snr',        label: 'DZ SNR Clear',       cat: 'execution',  icon: '🛡️', desc: 'Not inside Danger Zone — no H4/Daily volatility trap' },
+  { id: 'bsd_path',      label: 'BSD Path Clear',     cat: 'execution',  icon: '🛤️', desc: 'Blindspot Direction — clean path to HTF target' },
+  // Danger Flags
+  { id: 'tak_cantik',    label: 'QM Failed',          cat: 'danger',     icon: '🚫', desc: 'Tak Cantik — ugly QM setup, structural misalignment' },
+  { id: 'unfresh_zone',  label: 'Unfresh Zone',       cat: 'danger',     icon: '⚠️', desc: 'Repeatedly tapped level — weak, prone to breaking' },
 ];
-const TABS = ['📝 Entry','📚 History','📊 Analytics','🤖 AI Debrief','✅ Checklist','📈 vs Backtest'];
+
+const MSNR_CATEGORIES = [
+  { key: 'structure', label: 'Market Structure', color: '#D4AF37' },
+  { key: 'geometry',  label: 'Key Level Geometry', color: '#A78BFA' },
+  { key: 'setup',     label: 'Fantastic 5 Setups', color: '#22C55E' },
+  { key: 'execution', label: 'Execution Filters',  color: '#38BDF8' },
+  { key: 'danger',    label: 'Danger Flags',        color: '#EF4444' },
+];
+const CHECKLIST_ITEMS = [
+  'RBR/DBD structure confirmed on HTF',
+  'V-Formation (BUY) or A-Formation (SELL) at entry zone',
+  'SNRC1 or SNRC2 setup aligned with key level',
+  'QMC/QMR pattern complete (if applicable)',
+  'Fresh Zone confirmed — level never re-tapped',
+  'NOT inside DZ SNR (no H4/Daily volatility trap)',
+  'DMD Type 1 or Type 2 confirmed on HTF',
+  'BSD path clear to higher-timeframe target',
+  'No Tak Cantik / QM Failed signals present',
+  'R:R minimum 2:1 from entry to TP',
+  'SL placed beyond V/A formation extreme',
+  'Account risk ≤ 1% on this single trade',
+];
+const TABS = ['📝 Entry','📚 History','📊 Analytics','🤖 AI Debrief','✅ MSNR Checklist','📈 vs Backtest'];
 const GOLD = '#D4AF37';
 const G10 = 'rgba(212,175,55,0.10)';
 const G20 = 'rgba(212,175,55,0.20)';
@@ -84,6 +121,7 @@ export default function Journal() {
   const [insights, setInsights] = useState('');
   const [isInsightLoading, setIsInsightLoading] = useState(false);
   const [checklist, setChecklist] = useState<boolean[]>(Array(12).fill(false));
+  const [msnrExpandedCat, setMsnrExpandedCat] = useState<string | null>(null);
   const [filterPair, setFilterPair] = useState('');
   const [filterResult, setFilterResult] = useState('');
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -95,7 +133,7 @@ export default function Journal() {
 
   const [form, setForm] = useState({
     pair: 'XAUUSD', direction: 'BUY', entryPrice: '', stopLoss: '', takeProfit: '',
-    tp2: '', tp3: '', lotSize: '', session: 'London Open', strategy: 'Alchemist SMC',
+    tp2: '', tp3: '', lotSize: '', session: 'London Open', strategy: 'SNRC1',
     grade: 'A', confluences: [] as string[], emotionBefore: 'Confident', emotionAfter: '',
     notes: '', result: 'WIN', actualExit: '',
   });
@@ -171,7 +209,7 @@ export default function Journal() {
     }
   }, [form.pair, livePrice]);
 
-  const BLANK_FORM = { pair: 'XAUUSD', direction: 'BUY', entryPrice: '', stopLoss: '', takeProfit: '', tp2: '', tp3: '', lotSize: '', session: 'London Open', strategy: 'Alchemist SMC', grade: 'A', confluences: [] as string[], emotionBefore: 'Confident', emotionAfter: '', notes: '', result: 'WIN', actualExit: '' };
+  const BLANK_FORM = { pair: 'XAUUSD', direction: 'BUY', entryPrice: '', stopLoss: '', takeProfit: '', tp2: '', tp3: '', lotSize: '', session: 'London Open', strategy: 'SNRC1', grade: 'A', confluences: [] as string[], emotionBefore: 'Confident', emotionAfter: '', notes: '', result: 'WIN', actualExit: '' };
 
   const handleEdit = (entry: any) => {
     setForm({
@@ -183,7 +221,7 @@ export default function Journal() {
        actualExit: entry.actualExit != null ? String(entry.actualExit) : '',
        tp2: '', tp3: '', lotSize: entry.lotSize != null ? String(entry.lotSize) : '',
       session: entry.session || 'London Open',
-      strategy: entry.strategy || 'Alchemist SMC',
+      strategy: entry.strategy || 'SNRC1',
       grade: entry.grade || 'A',
       confluences: [],
       emotionBefore: 'Confident', emotionAfter: '',
@@ -243,6 +281,7 @@ export default function Journal() {
       setEditingId(null);
       setForm(BLANK_FORM);
       setChecklist(Array(12).fill(false));
+      setMsnrExpandedCat(null);
       await fetchData();
       setActiveTab('📚 History');
     } catch (err: any) {
@@ -282,7 +321,7 @@ export default function Journal() {
       const summary = entries.slice(0, 20).map(e =>
         `${e.pair} ${e.direction} ${e.result || 'OPEN'} | Pips: ${e.pips || 0} | R:R ${e.riskReward || '—'} | ${e.strategy} | ${e.session || '—'}`
       ).join('\n');
-      const res = await callAlchemistAI(`You are Alchemist AI — elite trading coach. Analyze this trader's recent journal and give a powerful, specific coaching debrief.
+      const res = await callAlchemistAI(`You are Alchemist AI — elite MSNR trading coach trained by Nora Bystra's methodology. Analyze this trader's recent journal and give a powerful, specific coaching debrief.
 
 RECENT TRADES (last 20):
 ${summary || 'No trades yet.'}
@@ -290,18 +329,19 @@ ${summary || 'No trades yet.'}
 LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net ${stats.netPips || 0} pips | Avg R:R ${stats.averageRR || 0}
        BENCHMARK: WR ${benchmark.winRate}% | Net ${benchmark.netPips} pips | Expectancy ${benchmark.expectancy} pips/trade
 
-## 🔮 ALCHEMIST TRADE DEBRIEF
+## 🔮 ALCHEMIST MSNR TRADE DEBRIEF
 
-### Performance Verdict
-### Pattern Recognition
-### Session Edge
-### Strategy Effectiveness
+### MSNR Setup Quality Analysis
+### Fantastic 5 Setup Performance (SNRC1, SNRC2, QMC, QMR)
+### Fresh vs Unfresh Zone Accuracy
+### DMD & BSD Execution Quality
+### Danger Flag Compliance (Tak Cantik avoidance)
 ### Critical Weakness to Fix Now
 ### 7-Day Action Plan
 1.
 2.
 3.
-### Alchemist Grade: [A/B/C/D]`);
+### Alchemist MSNR Grade: [A/B/C/D]`);
       setInsights(res);
     } catch { setInsights('⚠️ Could not generate debrief. Configure AI in Settings → API & Keys.'); }
     setIsInsightLoading(false);
@@ -553,18 +593,91 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
                   </div>
                 </div>
 
-                {/* Confluences */}
+                {/* ── MSNR Confluences ── */}
                 <div>
-                  <label className="text-[10px] uppercase tracking-widest text-gray-600 mb-2 block">Confluences ({form.confluences.length}/6)</label>
-                  <div className="flex flex-wrap gap-2">
-                    {CONFLUENCE_ITEMS.map(c => {
-                      const on = form.confluences.includes(c);
+                  <div className="flex items-center justify-between mb-3">
+                    <label className="text-[10px] uppercase tracking-widest text-gray-600 block">
+                      MSNR Confluences ({form.confluences.length}/{MSNR_CONFLUENCES.length})
+                    </label>
+                    {form.confluences.length > 0 && (
+                      <button onClick={() => setForm(p => ({ ...p, confluences: [] }))}
+                        className="text-[10px] text-gray-700 hover:text-red-400 transition-colors">Clear all</button>
+                    )}
+                  </div>
+
+                  {/* Active confluences summary bar */}
+                  {form.confluences.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mb-3">
+                      {form.confluences.map(cid => {
+                        const c = MSNR_CONFLUENCES.find(x => x.id === cid);
+                        if (!c) return null;
+                        const cat = MSNR_CATEGORIES.find(x => x.key === c.cat);
+                        return (
+                          <span key={cid} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold"
+                            style={{ background: `${cat?.color || GOLD}15`, color: cat?.color || GOLD, border: `1px solid ${cat?.color || GOLD}30` }}>
+                            {c.icon} {c.label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Categorized confluence cards */}
+                  <div className="space-y-2">
+                    {MSNR_CATEGORIES.map(cat => {
+                      const items = MSNR_CONFLUENCES.filter(c => c.cat === cat.key);
+                      const isExpanded = msnrExpandedCat === cat.key;
+                      const activeCount = items.filter(c => form.confluences.includes(c.id)).length;
                       return (
-                        <button key={c} onClick={() => setForm(p => ({ ...p, confluences: on ? p.confluences.filter(x => x !== c) : [...p.confluences, c] }))}
-                          className="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all"
-                          style={on ? { background: G20, color: GOLD, border: `1px solid ${G30}` } : { background: 'transparent', color: '#444', border: '1px solid rgba(255,255,255,0.06)' }}>
-                          {on ? '✓' : '+'} {c}
-                        </button>
+                        <div key={cat.key} className="rounded-xl overflow-hidden" style={{ border: `1px solid ${cat.color}20`, background: 'rgba(0,0,0,0.4)' }}>
+                          <button onClick={() => setMsnrExpandedCat(isExpanded ? null : cat.key)}
+                            className="w-full flex items-center justify-between px-3 py-2.5 text-left transition-colors hover:bg-white/[0.02]">
+                            <div className="flex items-center gap-2">
+                              <div className="w-2 h-2 rounded-full" style={{ background: cat.color }} />
+                              <span className="text-[11px] font-black" style={{ color: cat.color }}>{cat.label}</span>
+                              <span className="text-[10px] text-gray-600">{activeCount}/{items.length}</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {/* Mini active dots */}
+                              <div className="flex gap-0.5">
+                                {items.map(c => (
+                                  <div key={c.id} className="w-1.5 h-1.5 rounded-full transition-colors"
+                                    style={{ background: form.confluences.includes(c.id) ? cat.color : 'rgba(255,255,255,0.08)' }} />
+                                ))}
+                              </div>
+                              <ChevronDown className={`w-3 h-3 text-gray-600 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                            </div>
+                          </button>
+                          {isExpanded && (
+                            <div className="px-3 pb-3 space-y-1.5 border-t" style={{ borderColor: `${cat.color}10` }}>
+                              {items.map(c => {
+                                const on = form.confluences.includes(c.id);
+                                return (
+                                  <button key={c.id} onClick={() => setForm(p => ({ ...p, confluences: on ? p.confluences.filter(x => x !== c.id) : [...p.confluences, c.id] }))}
+                                    className="w-full flex items-center gap-2.5 p-2.5 rounded-lg text-left transition-all"
+                                    style={on
+                                      ? { background: `${cat.color}12`, border: `1px solid ${cat.color}30` }
+                                      : { background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.04)' }}>
+                                    <span className="text-base shrink-0 w-6 text-center">{c.icon}</span>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-xs font-bold" style={{ color: on ? cat.color : '#666' }}>{c.label}</span>
+                                        {cat.key === 'danger' && on && <span className="text-[8px] px-1.5 py-0.5 rounded font-bold bg-red-500/20 text-red-400">FLAGGED</span>}
+                                      </div>
+                                      <p className="text-[10px] text-gray-600 mt-0.5 truncate">{c.desc}</p>
+                                    </div>
+                                    <div className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-[10px] font-bold transition-all"
+                                      style={on
+                                        ? { background: cat.color, color: '#000' }
+                                        : { background: 'rgba(255,255,255,0.05)', color: '#444', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                      {on ? '✓' : '+'}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -574,7 +687,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
                 <div>
                   <label className="text-[10px] uppercase tracking-widest text-gray-600 mb-1 block">Trade Notes & Analysis</label>
                   <textarea value={form.notes} onChange={e => setForm(p => ({ ...p, notes: e.target.value }))}
-                    rows={3} placeholder="Why this setup? What confluences fired? Market context?"
+                    rows={3} placeholder="Why this setup? Which MSNR confluences fired? RBR/DBD context?"
                     className="w-full bg-black/80 text-white rounded-lg px-3 py-2.5 text-sm focus:outline-none resize-none placeholder-gray-700"
                     style={{ border: `1px solid ${G20}` }} />
                 </div>
@@ -862,7 +975,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
               <div className="rounded-2xl overflow-hidden" style={{ border: `1px solid ${G20}` }}>
                 <div className="flex items-center justify-between p-4 border-b" style={{ background: 'rgba(0,0,0,0.7)', borderColor: G10 }}>
                   <span className="font-black text-sm text-white flex items-center gap-2">
-                    <Shield className="w-4 h-4" style={{ color: GOLD }} /> 12-POINT ALCHEMIST CHECKLIST
+                    <Shield className="w-4 h-4" style={{ color: GOLD }} /> 12-POINT MSNR PRE-TRADE CHECKLIST
                   </span>
                   <div className="px-3 py-1 rounded-full text-xs font-black" style={checklistScore >= 10 ? { background: 'rgba(34,197,94,0.15)', color: '#22c55e' } : checklistScore >= 7 ? { background: 'rgba(249,115,22,0.15)', color: '#f97316' } : { background: 'rgba(239,68,68,0.15)', color: '#ef4444' }}>
                     {checklistScore}/12
@@ -995,7 +1108,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
                       <p className="text-[10px] font-black uppercase tracking-widest flex items-center gap-2 mb-3" style={{ color: GOLD }}>
                         <Zap className="w-3.5 h-3.5" /> Next Actions to Close the Gap
                       </p>
-                      {liveWR < BENCH.winRate && <p className="text-xs text-gray-600">• <span className="text-white font-bold">Raise win rate</span> — Only take Grade A setups with 4+ confluences checked</p>}
+                      {liveWR < BENCH.winRate && <p className="text-xs text-gray-600">• <span className="text-white font-bold">Raise win rate</span> — Only take Grade A setups with 3+ MSNR confluences (Fresh Zone + DMD + SNRC1/QMC)</p>}
                       {livePF < BENCH.profitFactor && <p className="text-xs text-gray-600">• <span className="text-white font-bold">Improve profit factor</span> — Target minimum 2:1 RR; cut losers faster at structure</p>}
                       {liveExpect < BENCH.expectancy && <p className="text-xs text-gray-600">• <span className="text-white font-bold">Boost expectancy</span> — Focus on London Open + NY Open kill zones only</p>}
                       {liveTrades < 30 && <p className="text-xs text-gray-600">• <span className="text-white font-bold">Build sample size</span> — Log every trade; need 30+ for statistically meaningful results</p>}
