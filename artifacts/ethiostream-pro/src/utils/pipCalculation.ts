@@ -11,6 +11,7 @@
 const INDEX_SYMBOLS = new Set([
   'NAS100', 'US100', 'NDX', 'US30', 'DJ30', 'DOW', 'SPX500', 'US500',
   'UK100', 'DE40', 'GER40', 'JP225', 'AUS200', 'HK50',
+  'US2000', 'RTY', 'ES',
 ]);
 
 const GOLD_SYMBOLS = new Set(['XAUUSD', 'GOLD', 'XPTUSD', 'XPDUSD']);

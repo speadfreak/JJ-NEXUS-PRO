@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'wouter';
 import ReactMarkdown from 'react-markdown';
 import * as XLSX from 'xlsx';
+import { computeMetrics, recalcTradePips, parseExcelTrades, type Trade as MetricTrade } from '../utils/computeMetrics';
 import {
   BarChart2, Play, RefreshCcw, Target, AlertTriangle, ChevronDown, Zap,
   TrendingUp, TrendingDown, Clock, Award, Flame, BookOpen, Upload, Eye,
@@ -20,9 +21,11 @@ const ALCHEMIST_BENCH = {
   netPips:       9560,
   maxDD:         12.3,
   sharpe:        1.74,
+  sortino:       2.31,
   expectancy:    20.9,
+  calmar:        2.84,
   totalTrades:   457,
-  netReturn:     9560, // net pips (not %)
+  netReturn:     9560,
 };
 
 // ─── Hook: pull live journal stats from the DB ────────────────────────────────
@@ -204,6 +207,8 @@ function generateTradeLog() {
 const ALL_TRADES = generateTradeLog();
 
 // ─── Convert live journal trades to backtest format ───────────────────────────
+// Recalculates pips from actual price levels using TradingView-accurate pip math
+// instead of trusting stored DB values (which may have been calculated incorrectly)
 function convertJournalToBacktest(jTrades: any[]): any[] {
   const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return jTrades.map((t, i) => {
@@ -218,6 +223,14 @@ function convertJournalToBacktest(jTrades: any[]): any[] {
     const exit  = outcome === 'WIN' ? tp : outcome === 'LOSS' ? sl : entry;
     const rrParts = (t.riskReward || '1:0').split(':');
     const rrNum   = parseFloat(rrParts[rrParts.length - 1] || '0') || 0;
+    // RECALCULATE pips from price levels using TradingView-accurate method
+    const recalcedPips = recalcTradePips(
+      t.pair || 'XAUUSD',
+      outcome,
+      entry, sl, tp,
+      dir === 'SHORT' ? 'SELL' : 'BUY',
+      t.actualExit ? Number(t.actualExit) : undefined,
+    );
     return {
       id: ALL_TRADES.length + i + 1,
       month: MONTHS[d.getMonth()],
@@ -229,7 +242,7 @@ function convertJournalToBacktest(jTrades: any[]): any[] {
       sl,
       tp,
       exit,
-      pips:       Number(t.pips) || 0,
+      pips:       recalcedPips, // ← now uses recalculated pips
       outcome,
       session:    t.session    || 'London Open',
       confluence: t.strategy   || '—',
@@ -237,7 +250,7 @@ function convertJournalToBacktest(jTrades: any[]): any[] {
       setupGrade: t.grade      || 'A',
       duration:   '—',
       rr:  outcome === 'WIN' ? rrNum : outcome === 'BE' ? 0 : -1,
-      isReal: true, // ← real journal trade (not simulated)
+      isReal: true,
       source: 'LIVE JOURNAL',
       journalId: t.id,
       lotSize: t.lotSize ?? null,
@@ -871,27 +884,40 @@ function downloadBacktestExcel(trades: any[]) {
   const tBE     = trades.filter(t => t.outcome === 'BE').length;
   const tNet    = Math.round(trades.reduce((s, t) => s + (Number(t.pips) || 0), 0));
   const tWR     = trades.length > 0 ? ((tWins / trades.length) * 100).toFixed(1) : '0.0';
-  const tExp    = trades.length > 0 ? (tNet / trades.length).toFixed(1) : '0.0';
-  const realCount = trades.filter(t => t.isReal).length;
+  // tExp removed — using exportMetrics.expectancy instead
+    const realCount = trades.filter(t => t.isReal).length;
+  const importedCount = trades.filter(t => t.source === 'IMPORTED EXCEL').length;
+  const simCount = trades.length - realCount - importedCount;
+
+  // Compute real metrics for the export
+  const exportMetrics = computeMetrics(trades as MetricTrade[]);
+  const tGrossWin = trades.filter(t => t.outcome === 'WIN').reduce((s, t) => s + (Number(t.pips) || 0), 0);
+  const tGrossLoss = Math.abs(trades.filter(t => t.outcome === 'LOSS').reduce((s, t) => s + (Number(t.pips) || 0), 0));
+  const tPF = tGrossLoss > 0 ? (tGrossWin / tGrossLoss).toFixed(2) : '∞';
+
   const summary = XLSX.utils.json_to_sheet([
-    { Metric: 'Strategy',     Value: 'ALCHEMIST X' },
-     { Metric: 'Period',       Value: 'Jan 2025 – Jul 2026 (19 months) + Live Journal (auto-synced)' },
-    { Metric: 'Total Trades', Value: trades.length },
-    { Metric: 'Simulated',    Value: trades.length - realCount },
-    { Metric: 'Live Journal', Value: realCount },
-    { Metric: 'Wins',         Value: tWins },
-    { Metric: 'Losses',       Value: tLosses },
-    { Metric: 'Break Even',   Value: tBE },
-    { Metric: 'Win Rate',     Value: `${tWR}%` },
-    { Metric: 'Net Pips',     Value: tNet >= 0 ? `+${tNet.toLocaleString()}` : tNet.toLocaleString() },
-    { Metric: 'Expectancy',   Value: `+${tExp} pips/trade` },
-    { Metric: 'Profit Factor',Value: '2.14' },
-    { Metric: 'Sharpe Ratio', Value: '1.74' },
-    { Metric: 'Max Drawdown', Value: '12.3%' },
-    { Metric: 'Best Month',   Value: 'Oct 2025 (+1,020 pips)' },
-    { Metric: 'Worst Month',  Value: 'Jul 2025 (-290 pips)' },
-  ]);
-  XLSX.utils.book_append_sheet(wb, summary, 'Summary');
+    { Metric: 'Strategy',      Value: 'ALCHEMIST X' },
+    { Metric: 'Period',        Value: 'Jan 2025 – Aug 2026 + Live Journal + Imported Data' },
+    { Metric: 'Total Trades',  Value: trades.length },
+    { Metric: 'Simulated',     Value: simCount },
+    { Metric: 'Live Journal',  Value: realCount },
+    { Metric: 'Imported Excel', Value: importedCount },
+    { Metric: 'Wins',          Value: tWins },
+    { Metric: 'Losses',        Value: tLosses },
+    { Metric: 'Break Even',    Value: tBE },
+    { Metric: 'Win Rate',      Value: `${tWR}%` },
+    { Metric: 'Net Pips',      Value: tNet >= 0 ? `+${tNet.toLocaleString()}` : tNet.toLocaleString() },
+    { Metric: 'Expectancy',    Value: `${exportMetrics.expectancy >= 0 ? '+' : ''}${exportMetrics.expectancy} pips/trade` },
+    { Metric: 'Profit Factor', Value: tPF },
+    { Metric: 'Sharpe Ratio',  Value: String(exportMetrics.sharpeRatio) },
+    { Metric: 'Sortino Ratio', Value: exportMetrics.sortinoRatio === Infinity ? '∞' : String(exportMetrics.sortinoRatio) },
+    { Metric: 'Max Drawdown',  Value: `${exportMetrics.maxDrawdown}%` },
+    { Metric: 'Calmar Ratio',  Value: String(exportMetrics.calmarRatio) },
+    { Metric: 'Avg Win',       Value: `+${exportMetrics.avgWin} pips` },
+    { Metric: 'Avg Loss',      Value: `${exportMetrics.avgLoss} pips` },
+    { Metric: 'Best Streak',   Value: `${exportMetrics.consecutiveWins} consecutive wins` },
+    { Metric: 'Worst Streak',  Value: `${exportMetrics.consecutiveLosses} consecutive losses` },
+  ]);XLSX.utils.book_append_sheet(wb, summary, 'Summary');
   XLSX.writeFile(wb, `ALCHEMIST_X_Trade_Log_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
@@ -916,12 +942,15 @@ function LiveComparisonPanel({ stats, trades, loading }: { stats: any; trades: a
   const liveRR   = parseFloat(stats?.averageRR ?? '0');
   const liveWins = stats?.winCount ?? 0;
   const liveLosses = stats?.lossCount ?? 0;
-  const livePF   = liveLosses > 0 && liveWins > 0
+  // Use server-computed profit factor if available
+  const livePF   = stats?.profitFactor ?? (liveLosses > 0 && liveWins > 0
     ? +((liveWins * Math.max(liveRR, 1)) / liveLosses).toFixed(2)
-    : 0;
+    : 0);
 
   // Net return % from funded account (preferred) or from pips
-  const liveNetReturnPct = fundedStats
+  const liveExpectancy = stats?.expectancy ?? (liveTrades > 0 ? livePips / liveTrades : 0);
+
+    const liveNetReturnPct = fundedStats
     ? +fundedStats.netReturnPct.toFixed(2)
     : (liveTrades > 0 && livePips > 0 ? +(livePips / 100).toFixed(2) : 0);
   const liveNetReturnStr = fundedStats
@@ -931,11 +960,15 @@ function LiveComparisonPanel({ stats, trades, loading }: { stats: any; trades: a
   const rows = [
     { label: 'Win Rate',      bench: `${b.winRate}%`,      live: liveTrades > 0 ? `${liveWR}%`      : '—', benchVal: b.winRate,      liveVal: liveWR,      good: liveWR >= b.winRate },
     { label: 'Profit Factor', bench: b.profitFactor.toFixed(2), live: liveTrades > 0 ? livePF.toFixed(2) : '—', benchVal: b.profitFactor, liveVal: livePF,      good: livePF >= b.profitFactor },
+    { label: 'Sharpe Ratio',  bench: b.sharpe.toFixed(2), live: liveTrades > 0 ? `${(stats?.sharpeRatio ?? 0).toFixed(2)}` : '—', benchVal: b.sharpe, liveVal: stats?.sharpeRatio ?? 0, good: (stats?.sharpeRatio ?? 0) >= b.sharpe },
+    { label: 'Max Drawdown',  bench: `${b.maxDD}%`, live: liveTrades > 0 ? `${(stats?.maxDrawdown ?? 0).toFixed(1)}%` : '—', benchVal: b.maxDD, liveVal: stats?.maxDrawdown ?? 0, good: (stats?.maxDrawdown ?? 0) <= b.maxDD, goodInvert: true },
     { label: 'Net Return %',  bench: '—', live: liveNetReturnStr, benchVal: 0, liveVal: liveNetReturnPct, good: liveNetReturnPct >= 0 },
-    { label: 'Net Pips ▶ MC', bench: `+${b.netPips.toLocaleString()} pips`, live: liveTrades > 0 ? `${livePips >= 0 ? '+' : ''}${livePips} pips` : '—', benchVal: b.netPips, liveVal: livePips, good: livePips >= 0 },
-    { label: 'Expectancy',    bench: `+${b.expectancy} pips`, live: liveTrades > 0 ? `${livePips > 0 ? '+' : ''}${liveTrades > 0 ? (livePips / liveTrades).toFixed(1) : '0'} pips` : '—', benchVal: b.expectancy, liveVal: liveTrades > 0 ? livePips / liveTrades : 0, good: liveTrades > 0 && (livePips / liveTrades) >= b.expectancy },
+    { label: 'Net Pips',      bench: `+${b.netPips.toLocaleString()} pips`, live: liveTrades > 0 ? `${livePips >= 0 ? '+' : ''}${livePips} pips` : '—', benchVal: b.netPips, liveVal: livePips, good: livePips >= 0 },
+    { label: 'Expectancy',    bench: `+${b.expectancy} pips`, live: liveTrades > 0 ? `${liveExpectancy >= 0 ? '+' : ''}${liveExpectancy.toFixed(1)} pips` : '—', benchVal: b.expectancy, liveVal: liveExpectancy, good: liveExpectancy >= b.expectancy },
     { label: 'Total Trades',  bench: b.totalTrades.toString(), live: liveTrades.toString(), benchVal: b.totalTrades, liveVal: liveTrades, good: true },
   ];
+
+  // Progress  ];
 
   // Progress toward benchmark (capped at 100%)
   const pct = (val: number, target: number) => Math.min(100, target > 0 ? (val / target) * 100 : 0);
@@ -978,7 +1011,7 @@ function LiveComparisonPanel({ stats, trades, loading }: { stats: any; trades: a
                       <td className="py-3 px-3 text-[#777] font-bold">{r.label}</td>
                       <td className="py-3 px-3 text-center font-bold text-[#D4AF37]">{r.bench}</td>
                       <td className="py-3 px-3 text-center font-bold" style={{ color: r.liveVal > 0 ? '#3b82f6' : '#555' }}>{r.live}</td>
-                      <td className="py-3 px-3 text-center font-bold text-xs" style={{ color: r.good ? '#22c55e' : '#f87171' }}>
+                      <td className="py-3 px-3 text-center font-bold text-xs" style={{ color: (r as any).goodInvert ? (!r.good ? '#22c55e' : '#f87171') : (r.good ? '#22c55e' : '#f87171') }}>
                         {r.live === '—' ? '—' : gapStr}
                       </td>
                       <td className="py-3 px-3">
@@ -1470,37 +1503,85 @@ export default function Backtest() {
 
   // ── Merge simulated backtest + real journal trades ────────────────────────
   const realTrades = useMemo(() => convertJournalToBacktest(journalTrades), [journalTrades]);
-  const combinedTrades = useMemo(() => [...ALL_TRADES, ...realTrades], [realTrades]);
 
-  // ── Validated simulated baseline (19-month backtest, per MONTHLY_DATA) ────
-  // Individual generated-trade pip values don't sum to 9560 — use the validated
-  // monthly totals as the authoritative baseline and add real journal pips on top.
+  // ── Excel-imported trades state ───────────────────────────────────────────
+  const [importedTrades, setImportedTrades] = useState<any[]>([]);
+  const excelInputRef = useRef<HTMLInputElement>(null);
+
+  const handleExcelImport = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const wb = XLSX.read(ev.target?.result, { type: 'array' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const data = XLSX.utils.sheet_to_json(ws);
+        const parsed = parseExcelTrades(data);
+        const mapped = parsed.map((t, i) => ({
+          id: ALL_TRADES.length + realTrades.length + i + 1,
+          month: t.month || 'Jan',
+          year: t.year || 2025,
+          day: t.day || 1,
+          pair: t.pair || 'XAUUSD',
+          dir: 'LONG',
+          entry: 0, sl: 0, tp: 0, exit: 0,
+          pips: t.pips,
+          outcome: t.outcome,
+          session: '—',
+          confluence: '—',
+          tf: 'H1',
+          setupGrade: 'B',
+          duration: '—',
+          rr: t.outcome === 'WIN' ? 2 : t.outcome === 'BE' ? 0 : -1,
+          isReal: false,
+          source: 'IMPORTED EXCEL',
+          journalId: null,
+          lotSize: null,
+          notes: '',
+          dateISO: t.dateISO,
+        }));
+        setImportedTrades(mapped);
+      } catch (err) {
+        console.error('Excel import failed:', err);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+    if (excelInputRef.current) excelInputRef.current.value = '';
+  }, [realTrades.length]);
+
+  const combinedTrades = useMemo(() => [...ALL_TRADES, ...realTrades, ...importedTrades], [realTrades, importedTrades]);
+
+  // ── REAL computed metrics from ALL trade data (no hardcoded values) ──────
+  const metrics = useMemo(() => computeMetrics(combinedTrades as MetricTrade[]), [combinedTrades]);
+
+  // Simulated baseline reference (kept for benchmarking, not for display)
   const SIM_TOTAL = 457, SIM_WINS = 307, SIM_LOSSES = 131, SIM_BE = 33, SIM_NET_PIPS = 9560;
 
-  // ── Real journal aggregate ────────────────────────────────────────────────
+  // ── Real journal aggregate (recalculated from price levels) ────────────
   const realWins   = realTrades.filter(t => t.outcome === 'WIN').length;
   const realLosses = realTrades.filter(t => t.outcome === 'LOSS').length;
   const realBE     = realTrades.filter(t => t.outcome === 'BE').length;
   const realNetPips = Math.round(realTrades.reduce((s, t) => s + (Number(t.pips) || 0), 0));
 
-  // ── Combined live stats ───────────────────────────────────────────────────
-  const totalTrades  = SIM_TOTAL  + realTrades.length;
-  const totalWins    = SIM_WINS   + realWins;
-  const totalLosses  = SIM_LOSSES + realLosses;
-  const totalBE      = SIM_BE     + realBE;
-  const netPips      = SIM_NET_PIPS + realNetPips;
+  // ── Use REAL computed metrics ────────────────────────────────────────────
+  const totalTrades  = metrics.totalTrades;
+  const totalWins    = metrics.wins;
+  const totalLosses  = metrics.losses;
+  const totalBE      = metrics.be;
+  const netPips      = metrics.netPips;
+  const winRate      = metrics.winRate;
+  const profitFactor = metrics.profitFactor;
+  const sharpe       = metrics.sharpeRatio;
+  const sortino      = metrics.sortinoRatio;
+  const maxDD        = metrics.maxDrawdown;
+  const calmar       = metrics.calmarRatio;
+  const expectancy   = metrics.expectancy;
+  const avgWin       = metrics.avgWin;
+  const avgLoss      = metrics.avgLoss;
 
-  // Blend avgWin / avgLoss: use simulated defaults when journal has no data
-  const realWinPips  = realTrades.filter(t => t.outcome === 'WIN').map(t => Number(t.pips) || 0);
-  const realLossPips = realTrades.filter(t => t.outcome === 'LOSS').map(t => Number(t.pips) || 0);
-  const avgWin  = realWinPips.length  ? Math.round((SIM_WINS * 39 + realWinPips.reduce((a,b)=>a+b,0))   / totalWins)   : 39;
-  const avgLoss = realLossPips.length ? Math.round((SIM_LOSSES * -21 + realLossPips.reduce((a,b)=>a+b,0)) / totalLosses) : -21;
-
-  // Fixed historical metrics
-  const maxDD = 12.3, profitFactor = 2.14, sharpe = 1.74, sortino = 2.31;
-  const calmar = 2.84;
-  const expectancy = totalTrades > 0 ? Math.round((netPips / totalTrades) * 10) / 10 : 20.9;
-  const profitableMonths = 16, totalMonths = 19;
+  const profitableMonths = MONTHLY_DATA.filter(m => m.pips > 0).length;
+  const totalMonths = MONTHLY_DATA.length;
   const totalHours = MONTHLY_DATA.reduce((s, m) => s + m.hours, 0);
   const streakMonths = computeStreakMonths();
 
@@ -1638,8 +1719,8 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
               {/* Right */}
               <div className="flex flex-col items-end shrink-0">
                 <p className="text-[#444] text-[10px] font-bold uppercase tracking-widest mb-0.5">Net Pips</p>
-                <p className="font-black text-5xl leading-none" style={{ color: '#22c55e', textShadow: '0 0 30px rgba(34,197,94,0.4)' }}>
-                  +{netPips.toLocaleString()}
+                <p className="font-black text-5xl leading-none" style={{ color: netPips >= 0 ? '#22c55e' : '#f87171', textShadow: netPips >= 0 ? '0 0 30px rgba(34,197,94,0.4)' : '0 0 30px rgba(248,113,113,0.4)' }}>
+                  {netPips >= 0 ? '+' : ''}{netPips.toLocaleString()}
                 </p>
                 <p className="text-[#555] text-[10px] font-bold tracking-widest mt-1">Jan 2025 → {nowLabel()}</p>
                 <p className="text-[#333] text-[9px] tracking-widest uppercase mt-0.5">{nowMonthCount()} months documented</p>
@@ -1672,16 +1753,16 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
               </div>
             </div>
 
-            {/* Top metrics strip */}
+            {/* Top metrics strip — ALL computed from real trade data */}
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-2 border-t border-[rgba(212,175,55,0.1)]">
               {[
-                { label: 'Win Rate',      value: `${pct(totalWins, totalTrades)}%`,     color: '#22c55e' },
-                { label: 'Profit Factor', value: profitFactor.toFixed(2),              color: '#D4AF37' },
+                { label: 'Win Rate',      value: `${winRate.toFixed(1)}%`,     color: '#22c55e' },
+                { label: 'Profit Factor', value: profitFactor === Infinity ? '∞' : profitFactor.toFixed(2),              color: '#D4AF37' },
                 { label: 'Sharpe Ratio',  value: sharpe.toFixed(2),                    color: '#3b82f6' },
-                { label: 'Sortino',       value: sortino.toFixed(2),                   color: '#8b5cf6' },
-                { label: 'Max Drawdown',  value: `${maxDD}%`,                          color: '#f97316' },
-                { label: 'Net Pips',      value: `+${netPips.toLocaleString()}`,        color: '#22c55e' },
-                { label: 'Expectancy',    value: `+${expectancy} pips`,                color: '#D4AF37' },
+                { label: 'Sortino',       value: sortino === Infinity ? '∞' : sortino.toFixed(2),                   color: '#8b5cf6' },
+                { label: 'Max Drawdown',  value: `${maxDD.toFixed(1)}%`,                          color: '#f97316' },
+                { label: 'Net Pips',      value: `${netPips >= 0 ? '+' : ''}${netPips.toLocaleString()}`,        color: '#22c55e' },
+                { label: 'Expectancy',    value: `${expectancy >= 0 ? '+' : ''}${expectancy} pips`,                color: '#D4AF37' },
                 { label: 'Calmar Ratio',  value: calmar.toFixed(2),                    color: '#06b6d4' },
               ].map(m => (
                 <div key={m.label} className="text-center py-2">
@@ -2028,8 +2109,25 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                     ))}
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[#444] text-xs">{filteredTrades.length} shown · {realTrades.length} live</span>
+                    <span className="text-[#444] text-xs">{filteredTrades.length} shown · {realTrades.length} live{importedTrades.length > 0 ? ` · ${importedTrades.length} imported` : ''}</span>
                     {lastUpdated && <span className="text-[#333] text-[10px]">synced {lastUpdated.toLocaleTimeString()}</span>}
+                    <input ref={excelInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleExcelImport} />
+                    <button
+                      onClick={() => excelInputRef.current?.click()}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors"
+                      style={{ background: 'rgba(59,130,246,0.1)', color: '#60a5fa', border: '1px solid rgba(59,130,246,0.25)' }}
+                      title="Import trades from Excel/CSV trade log">
+                      <Upload className="w-3.5 h-3.5" /> Import Trade Log
+                    </button>
+                    {importedTrades.length > 0 && (
+                      <button
+                        onClick={() => setImportedTrades([])}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors"
+                        style={{ background: 'rgba(248,113,113,0.1)', color: '#f87171', border: '1px solid rgba(248,113,113,0.25)' }}
+                        title="Clear imported trades">
+                        <X className="w-3 h-3" /> Clear Imports
+                      </button>
+                    )}
                     <button
                       onClick={() => downloadBacktestExcel(combinedTrades)}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors"

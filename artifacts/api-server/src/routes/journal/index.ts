@@ -228,7 +228,7 @@ router.get("/stats", async (_req, res) => {
   try {
     all = await db.select().from(trades);
   } catch {
-    res.json({ totalTrades: 0, winRate: 0, averageRR: 0, netPips: 0, winCount: 0, lossCount: 0, breakEvenCount: 0 });
+    res.json({ totalTrades: 0, winRate: 0, averageRR: 0, netPips: 0, winCount: 0, lossCount: 0, breakEvenCount: 0, profitFactor: 0, sharpeRatio: 0, sortinoRatio: 0, maxDrawdown: 0, expectancy: 0, calmarRatio: 0, avgWin: 0, avgLoss: 0 });
     return;
   }
   const closed = all.filter((t) => t.status === "closed" || t.result);
@@ -239,7 +239,51 @@ router.get("/stats", async (_req, res) => {
 
   const totalTrades = closed.length;
   const winRate = totalTrades > 0 ? (wins.length / totalTrades) * 100 : 0;
-  const netPips = closed.reduce((sum, t) => sum + (t.pips !== null ? Number(t.pips) : 0), 0);
+
+  // Accurate pips from recalculated values
+  const allPips = closed.map((t) => (t.pips !== null ? Number(t.pips) : 0));
+  const netPips = allPips.reduce((sum, p) => sum + p, 0);
+  const winPips = wins.map((t) => Number(t.pips) || 0);
+  const lossPips = losses.map((t) => Number(t.pips) || 0);
+  const grossWin = winPips.reduce((a, b) => a + b, 0);
+  const grossLoss = Math.abs(lossPips.reduce((a, b) => a + b, 0));
+  const avgWin = winPips.length > 0 ? grossWin / winPips.length : 0;
+  const avgLoss = lossPips.length > 0 ? grossLoss / lossPips.length : 0;
+
+  // Profit Factor
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 99.99 : 0);
+
+  // Expectancy: (WR% * avgWin) - (LR% * avgLoss)
+  const lossRate = totalTrades > 0 ? losses.length / totalTrades : 0;
+  const winRateFrac = totalTrades > 0 ? wins.length / totalTrades : 0;
+  const expectancy = (winRateFrac * avgWin) - (lossRate * avgLoss);
+
+  // Max Drawdown from equity curve
+  let cumPips = 0, peak = 0, maxDD = 0;
+  for (const p of allPips) {
+    cumPips += p;
+    if (cumPips > peak) peak = cumPips;
+    if (peak > 0) {
+      const dd = ((peak - cumPips) / peak) * 100;
+      if (dd > maxDD) maxDD = dd;
+    }
+  }
+
+  // Sharpe Ratio (annualized)
+  const mean = allPips.length > 0 ? allPips.reduce((a, b) => a + b, 0) / allPips.length : 0;
+  const variance = allPips.length > 1 ? allPips.reduce((s, p) => s + (p - mean) ** 2, 0) / allPips.length : 0;
+  const stdDev = Math.sqrt(variance);
+  // Estimate ~500 trades/year for annualization
+  const tradesPerYear = 500;
+  const sharpeRatio = stdDev > 0 ? (mean / stdDev) * Math.sqrt(tradesPerYear) : 0;
+
+  // Sortino Ratio (downside deviation only)
+  const downsideVariance = allPips.filter(p => p < 0).reduce((s, p) => s + p ** 2, 0) / (allPips.length || 1);
+  const downsideDev = Math.sqrt(downsideVariance);
+  const sortinoRatio = downsideDev > 0 ? (mean / downsideDev) * Math.sqrt(tradesPerYear) : 0;
+
+  // Calmar Ratio
+  const calmarRatio = maxDD > 0 ? (netPips / maxDD) : 0;
 
   const rrValues = closed
     .filter((t) => t.riskReward)
@@ -259,6 +303,14 @@ router.get("/stats", async (_req, res) => {
     winCount: wins.length,
     lossCount: losses.length,
     breakEvenCount: breakEvens.length,
+    profitFactor: Math.round(profitFactor * 100) / 100,
+    sharpeRatio: Math.round(sharpeRatio * 100) / 100,
+    sortinoRatio: Math.round(sortinoRatio * 100) / 100,
+    maxDrawdown: Math.round(maxDD * 10) / 10,
+    expectancy: Math.round(expectancy * 10) / 10,
+    calmarRatio: Math.round(calmarRatio * 100) / 100,
+    avgWin: Math.round(avgWin * 10) / 10,
+    avgLoss: Math.round(avgLoss * 10) / 10,
   });
 });
 
