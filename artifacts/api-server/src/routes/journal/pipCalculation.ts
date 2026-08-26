@@ -2,12 +2,14 @@ const INDEX_SYMBOLS = new Set([
   "NAS100", "US100", "NDX", "US30", "DJ30", "DOW", "SPX500", "US500",
   "UK100", "DE40", "GER40", "JP225", "AUS200", "HK50",
 ]);
-const METAL_SYMBOLS = new Set(["XAUUSD", "GOLD", "XAGUSD", "XPTUSD", "XPDUSD"]);
+const GOLD_SYMBOLS = new Set(["XAUUSD", "GOLD", "XPTUSD", "XPDUSD"]);
+const SILVER_SYMBOLS = new Set(["XAGUSD"]);
 const CRYPTO_SYMBOLS = new Set(["BTCUSD", "ETHUSD", "SOLUSD", "BNBUSD"]);
 
 export function getPipSize(symbol: string): number {
   const normalized = String(symbol || "").toUpperCase().replace("/", "");
-  if (METAL_SYMBOLS.has(normalized)) return 0.01;
+  if (GOLD_SYMBOLS.has(normalized)) return 0.10;
+  if (SILVER_SYMBOLS.has(normalized)) return 0.01;
   if (normalized.includes("JPY")) return 0.01;
   if (INDEX_SYMBOLS.has(normalized)) return 1;
   if (CRYPTO_SYMBOLS.has(normalized)) return 1;

@@ -45,8 +45,8 @@ const DEFAULT_PARAMS: BacktestParams = {
   instrument: 'ALL',
   csiLookback: 156,
   nrsiLookback: 156,
-  ncLongThreshold: 0.40,
-  ncShortThreshold: 0.15,
+  ncLongThreshold: 0.35,
+  ncShortThreshold: 0.28,
   oiLookback: 26,
 }
 

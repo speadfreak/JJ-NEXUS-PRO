@@ -159,7 +159,7 @@ function generateTradeLog() {
       const basePrice = pair === 'XAUUSD' ? xauByIndex[mi] :
                         pair === 'NAS100' ? nasByIndex[mi] :
                         pair === 'GBPJPY' ? 185 + mi * 1.2 : 1.08 + rng(7) * 0.08;
-      const pipScale = pair === 'XAUUSD' ? 1 : pair === 'NAS100' ? 10 : pair.includes('JPY') ? 0.01 : 0.0001;
+      const pipScale = pair === 'XAUUSD' ? 0.10 : pair === 'NAS100' ? 10 : pair.includes('JPY') ? 0.01 : 0.0001;
       const dir: 'LONG'|'SHORT' = rng(9) > 0.48 ? 'LONG' : 'SHORT';
       const slPips = Math.floor(rng(11) * 25 + 18);
       const rr = outcome === 'WIN' ? (rng(13) > 0.4 ? 2 : 1.5) : 0;
