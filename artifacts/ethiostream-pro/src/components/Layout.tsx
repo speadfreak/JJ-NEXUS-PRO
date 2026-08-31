@@ -8,7 +8,7 @@ import {
   Flame, Shield, Send, ChevronDown, ChevronRight, Crosshair, BookMarked, Wrench,
   Scan, Sun, Keyboard, Maximize2, FlaskConical, BarChart2,
   Waves, Radio as Radar, Map, Droplets, Zap, ClipboardList, Bell, PlayCircle, TrendingUp,
-  Trophy, ShieldCheck
+  Trophy, ShieldCheck, Network, Dna, Sparkles, Timer, Wallet, Heart, Layers
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import NotificationCenter, { NotificationToasts } from './notifications/NotificationCenter';
@@ -110,6 +110,21 @@ const NAV_GROUPS: { group: string; emoji: string; badge?: string; items: NavItem
     ],
   },
   {
+    group: 'QUANTUM ELITE',
+    emoji: '⚡',
+    badge: 'NEW',
+    items: [
+      { path: '/brain-map', label: 'Neural Brain Map', icon: Network, badge: 'NEW' },
+      { path: '/trade-dna', label: 'Trade DNA', icon: Dna, badge: 'NEW' },
+      { path: '/pip-oracle', label: 'Pip Oracle', icon: Sparkles, badge: 'NEW' },
+      { path: '/smart-kill-zone', label: 'Smart Kill Zone', icon: Timer, badge: 'NEW' },
+      { path: '/session-replay', label: 'Session Replay', icon: PlayCircle, badge: 'NEW' },
+      { path: '/portfolio', label: 'Portfolio Dashboard', icon: Wallet, badge: 'NEW' },
+      { path: '/psychology', label: 'Psychology Engine', icon: Heart, badge: 'NEW' },
+      { path: '/liquidity-heatmap', label: 'Liquidity Heatmap', icon: Layers, badge: 'NEW' },
+    ],
+  },
+  {
     group: 'MASTERY',
     emoji: '🎓',
     items: [
@@ -196,7 +211,7 @@ export function Layout({ children, onFocusModeToggle, onHelpToggle }: LayoutProp
   const streamSyncActive = useStreamSync(location);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     'FUNDED ACCOUNT': true, 'MAIN': true, 'TRADING': true, 'AI TOOLS': true, 'STREAMING': true,
-    'MARKET INTEL': true, 'COMMUNITY': true, 'HEDGE FUND SUITE': true, 'MASTERY': true, 'ACCOUNT': true,
+    'MARKET INTEL': true, 'COMMUNITY': true, 'HEDGE FUND SUITE': true, 'QUANTUM ELITE': true, 'MASTERY': true, 'ACCOUNT': true,
   });
 
   useEffect(() => {

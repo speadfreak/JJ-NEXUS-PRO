@@ -59,6 +59,16 @@ import BacktestReplay from "@/pages/BacktestReplay";
 import PerformanceAnalytics from "@/pages/PerformanceAnalytics";
 import FundedAccountPage from "@/pages/FundedAccountPage";
 
+// Quantum Elite Suite — NEW PAGES
+import NeuralBrainMap from "@/pages/NeuralBrainMap";
+import TradeDNA from "@/pages/TradeDNA";
+import PipOracle from "@/pages/PipOracle";
+import SmartKillZone from "@/pages/SmartKillZone";
+import SessionReplay from "@/pages/SessionReplay";
+import PortfolioDashboard from "@/pages/PortfolioDashboard";
+import PsychologyEngine from "@/pages/PsychologyEngine";
+import LiquidityHeatmap from "@/pages/LiquidityHeatmap";
+
 const queryClient = new QueryClient();
 
 const PageWrapper = ({ children }: { children: React.ReactNode }) => (
@@ -141,6 +151,15 @@ function AppInner() {
             <Route path="/backtest-replay"><PageWrapper><BacktestReplay /></PageWrapper></Route>
             <Route path="/performance"><PageWrapper><PerformanceAnalytics /></PageWrapper></Route>
             <Route path="/funded"><PageWrapper><FundedAccountPage /></PageWrapper></Route>
+            {/* Quantum Elite Suite */}
+            <Route path="/brain-map"><PageWrapper><NeuralBrainMap /></PageWrapper></Route>
+            <Route path="/trade-dna"><PageWrapper><TradeDNA /></PageWrapper></Route>
+            <Route path="/pip-oracle"><PageWrapper><PipOracle /></PageWrapper></Route>
+            <Route path="/smart-kill-zone"><PageWrapper><SmartKillZone /></PageWrapper></Route>
+            <Route path="/session-replay"><PageWrapper><SessionReplay /></PageWrapper></Route>
+            <Route path="/portfolio"><PageWrapper><PortfolioDashboard /></PageWrapper></Route>
+            <Route path="/psychology"><PageWrapper><PsychologyEngine /></PageWrapper></Route>
+            <Route path="/liquidity-heatmap"><PageWrapper><LiquidityHeatmap /></PageWrapper></Route>
             <Route component={NotFound} />
           </Switch>
         </AnimatePresence>
