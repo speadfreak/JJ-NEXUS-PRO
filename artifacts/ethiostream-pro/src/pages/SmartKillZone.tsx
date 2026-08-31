@@ -1,9 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import {
-  Crosshair, Clock, Zap, Target, TrendingUp, BarChart3, Brain,
-  RefreshCw, Settings, AlertTriangle, CheckCircle, ArrowRight,
-  Sun, Moon, Globe, Timer, Flame, Calendar, ChevronDown, ChevronUp, Sparkles
+  Crosshair, Clock, Zap, Target, TrendingUp, BarChart2, Brain,
+  RefreshCcw, Settings, AlertTriangle, CheckCircle, ArrowRight,
+  Sun, Globe, Timer, Flame, Calendar, ChevronDown, ChevronRight, Sparkles
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Cell, ReferenceLine } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
@@ -182,7 +182,7 @@ export default function SmartKillZone() {
   /* ─── Loading ─── */
   if (loading) return (
     <div className='min-h-screen bg-[#0a0a0a] flex items-center justify-center'>
-      <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}><RefreshCw size={32} className='text-[#D4AF37]' /></motion.div>
+      <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}><RefreshCcw size={32} className='text-[#D4AF37]' /></motion.div>
     </div>);
 
   /* ─── Empty ─── */
@@ -215,7 +215,7 @@ export default function SmartKillZone() {
             setLoading(true);
             try { const r = await fetch('/api/journal/trades'); const d: any[] = await r.json(); setTrades((Array.isArray(d) ? d : []).filter((t: any) => t.createdAt).map((t: any) => ({ ...t, pips: Number(t.pips) || 0, result: (t.result || '').toLowerCase() }))); } catch { setTrades([]); }
             setLoading(false);
-          }} className='flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[rgba(212,175,55,0.2)] bg-[rgba(212,175,55,0.06)] text-[#D4AF37] hover:bg-[rgba(212,175,55,0.12)] transition-colors text-sm'><RefreshCw size={14} /> Refresh</button>
+          }} className='flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[rgba(212,175,55,0.2)] bg-[rgba(212,175,55,0.06)] text-[#D4AF37] hover:bg-[rgba(212,175,55,0.12)] transition-colors text-sm'><RefreshCcw size={14} /> Refresh</button>
         </div>
       </div>
 
@@ -235,7 +235,7 @@ export default function SmartKillZone() {
 
       {/* Stats */}
       <div className='grid grid-cols-2 md:grid-cols-4 gap-3 mb-5'>
-        <StatBadge icon={BarChart3} label='Trades Analyzed' value={trades.length} />
+        <StatBadge icon={BarChart2} label='Trades Analyzed' value={trades.length} />
         <StatBadge icon={Zap} label='Zones Found' value={killZones.length} accent />
         <StatBadge icon={Target} label='Best Hourly WR' value={`${bestWR}%`} accent />
         <StatBadge icon={TrendingUp} label='Avg Improvement' value={`+${avgImp}%`} />
@@ -283,7 +283,7 @@ export default function SmartKillZone() {
                         <div className='text-right'><div className={`text-lg font-bold ${kz.winRate >= 65 ? 'text-green-400' : kz.winRate >= 50 ? 'text-[#D4AF37]' : 'text-red-400'}`}>{kz.winRate}%</div><div className='text-[#777] text-[10px]'>zone WR</div></div>
                         <div className='text-right'><div className='text-white/60 text-sm'>{kz.overallWR}%</div><div className='text-[#777] text-[10px]'>overall</div></div>
                         <div className={`px-2 py-1 rounded-md text-xs font-bold ${kz.improvement >= 15 ? 'bg-green-500/15 text-green-400' : 'bg-[rgba(212,175,55,0.1)] text-[#D4AF37]'}`}>+{kz.improvement}%</div>
-                        {exp ? <ChevronUp size={16} className='text-[#777]' /> : <ChevronDown size={16} className='text-[#777]' />}
+                        {exp ? <ChevronRight size={16} className='text-[#777]' /> : <ChevronDown size={16} className='text-[#777]' />}
                       </div>
                     </div>
                   </button>

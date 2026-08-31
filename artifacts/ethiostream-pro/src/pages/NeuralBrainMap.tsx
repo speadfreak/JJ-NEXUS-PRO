@@ -4,15 +4,15 @@ import { useLocation, useNavigate } from 'wouter';
 import {
   Brain, Activity, Zap, TrendingUp, Calendar, Target, Crosshair, Layers,
   Radio, Globe, BarChart2, Shield, Cpu, Eye, BookOpen, Award, Flame,
-  ArrowRight, ArrowLeft, RefreshCw, Search, Sparkles, Workflow, Database,
-  Bot, LineChart, Timer, Heart, Map, Users, ChevronRight, Pulse
+  ArrowRight, ChevronLeft, Search, Sparkles, Network, FileText,
+  Timer, Heart, Map, Star, ChevronRight
 } from 'lucide-react';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 const ICON_MAP: Record<string, any> = {
   Brain, Activity, Zap, TrendingUp, Calendar, Target, Crosshair, Layers,
   Radio, Globe, BarChart2, Shield, Cpu, Eye, BookOpen, Award, Flame,
-  Sparkles, Workflow, Database, Bot, LineChart, Timer, Heart, Map, Users, Pulse,
+  Sparkles, Network, FileText, Cpu, TrendingUp, Timer, Heart, Map, Shield, Activity,
 };
 
 const GROUP_COLORS: Record<string, string> = {
@@ -52,12 +52,12 @@ const INITIAL_NODES: NodeData[] = [
   { id: 'alchemist', label: 'Alchemist', icon: 'Sparkles', group: 'TRADING', x: -180, y: -160, vx: 0, vy: 0, liveData: true, route: '/alchemist' },
   { id: 'fundamental-analysis', label: 'Fundamentals', icon: 'BookOpen', group: 'TRADING', x: -280, y: -80, vx: 0, vy: 0, liveData: false, route: '/fundamental-analysis' },
   { id: 'backtest', label: 'Backtest', icon: 'Timer', group: 'TRADING', x: -200, y: 60, vx: 0, vy: 0, liveData: true, route: '/backtest' },
-  { id: 'chart-tools', label: 'Chart Tools', icon: 'LineChart', group: 'TRADING', x: -100, y: 140, vx: 0, vy: 0, liveData: false, route: '/chart-tools' },
+  { id: 'chart-tools', label: 'Chart Tools', icon: 'TrendingUp', group: 'TRADING', x: -100, y: 140, vx: 0, vy: 0, liveData: false, route: '/chart-tools' },
   { id: 'watchlist', label: 'Watchlist', icon: 'Eye', group: 'TRADING', x: 40, y: 160, vx: 0, vy: 0, liveData: true, route: '/watchlist' },
   { id: 'journal', label: 'Journal', icon: 'BookOpen', group: 'TRADING', x: -40, y: 80, vx: 0, vy: 0, liveData: true, route: '/journal' },
   { id: 'trade-statistics', label: 'Trade Stats', icon: 'BarChart2', group: 'TRADING', x: -160, y: -240, vx: 0, vy: 0, liveData: true, route: '/trade-statistics' },
   { id: 'trade-setup-scanner', label: 'Setup Scanner', icon: 'Crosshair', group: 'AI TOOLS', x: 200, y: -160, vx: 0, vy: 0, liveData: true, route: '/trade-setup-scanner' },
-  { id: 'ghost-copilot', label: 'Ghost CoPilot', icon: 'Bot', group: 'AI TOOLS', x: 300, y: -80, vx: 0, vy: 0, liveData: true, route: '/ghost-copilot' },
+  { id: 'ghost-copilot', label: 'Ghost CoPilot', icon: 'Cpu', group: 'AI TOOLS', x: 300, y: -80, vx: 0, vy: 0, liveData: true, route: '/ghost-copilot' },
   { id: 'sniper-alerts', label: 'Sniper Alerts', icon: 'Target', group: 'AI TOOLS', x: 280, y: 40, vx: 0, vy: 0, liveData: false, route: '/sniper-alerts' },
   { id: 'session-oracle', label: 'Session Oracle', icon: 'Globe', group: 'AI TOOLS', x: 200, y: 120, vx: 0, vy: 0, liveData: true, route: '/session-oracle' },
   { id: 'seasonality', label: 'Seasonality', icon: 'Calendar', group: 'AI TOOLS', x: 320, y: 160, vx: 0, vy: 0, liveData: false, route: '/seasonality' },
@@ -66,8 +66,8 @@ const INITIAL_NODES: NodeData[] = [
   { id: 'teleprompter', label: 'Teleprompter', icon: 'Eye', group: 'STREAMING', x: -400, y: -40, vx: 0, vy: 0, liveData: false, route: '/teleprompter' },
   { id: 'currency-heatmap', label: 'Currency Heatmap', icon: 'Map', group: 'MARKET INTEL', x: 160, y: -260, vx: 0, vy: 0, liveData: true, route: '/currency-heatmap' },
   { id: 'economic-calendar', label: 'Econ Calendar', icon: 'Calendar', group: 'MARKET INTEL', x: 260, y: -260, vx: 0, vy: 0, liveData: true, route: '/economic-calendar' },
-  { id: 'war-room', label: 'War Room', icon: 'Users', group: 'COMMUNITY', x: 360, y: -180, vx: 0, vy: 0, liveData: false, route: '/war-room' },
-  { id: 'telegram-bot', label: 'Telegram Bot', icon: 'Bot', group: 'COMMUNITY', x: 400, y: -100, vx: 0, vy: 0, liveData: false, route: '/telegram-bot' },
+  { id: 'war-room', label: 'War Room', icon: 'Shield', group: 'COMMUNITY', x: 360, y: -180, vx: 0, vy: 0, liveData: false, route: '/war-room' },
+  { id: 'telegram-bot', label: 'Telegram Cpu', icon: 'Cpu', group: 'COMMUNITY', x: 400, y: -100, vx: 0, vy: 0, liveData: false, route: '/telegram-bot' },
   { id: 'order-flow', label: 'Order Flow', icon: 'Layers', group: 'HEDGE FUND', x: -300, y: 180, vx: 0, vy: 0, liveData: true, route: '/order-flow' },
   { id: 'quant-lab', label: 'Quant Lab', icon: 'Cpu', group: 'HEDGE FUND', x: -180, y: 220, vx: 0, vy: 0, liveData: true, route: '/quant-lab' },
   { id: 'health-report', label: 'Health Report', icon: 'Heart', group: 'HEDGE FUND', x: -60, y: 260, vx: 0, vy: 0, liveData: true, route: '/health-report' },
@@ -77,7 +77,7 @@ const INITIAL_NODES: NodeData[] = [
   { id: 'kill-zone', label: 'Kill Zone Sniper', icon: 'Crosshair', group: 'HEDGE FUND', x: -340, y: 260, vx: 0, vy: 0, liveData: true, route: '/kill-zone-sniper' },
   { id: 'trade-planner', label: 'Trade Planner', icon: 'Target', group: 'HEDGE FUND', x: 120, y: -320, vx: 0, vy: 0, liveData: false, route: '/trade-planner' },
   { id: 'alert-cc', label: 'Alert Command', icon: 'Zap', group: 'HEDGE FUND', x: 420, y: 40, vx: 0, vy: 0, liveData: false, route: '/alert-command-center' },
-  { id: 'backtest-replay', label: 'Backtest Replay', icon: 'RefreshCw', group: 'HEDGE FUND', x: -400, y: 100, vx: 0, vy: 0, liveData: false, route: '/backtest-replay' },
+  { id: 'backtest-replay', label: 'Backtest Replay', icon: 'RefreshCcw', group: 'HEDGE FUND', x: -400, y: 100, vx: 0, vy: 0, liveData: false, route: '/backtest-replay' },
   { id: 'performance', label: 'Performance', icon: 'TrendingUp', group: 'HEDGE FUND', x: 60, y: 320, vx: 0, vy: 0, liveData: true, route: '/performance-analytics' },
   { id: 'funded', label: 'Funded Account', icon: 'Award', group: 'FUNDED', x: -260, y: 320, vx: 0, vy: 0, liveData: true, route: '/funded-account' },
   { id: 'discipline', label: 'Discipline', icon: 'Shield', group: 'MASTERY', x: 180, y: 320, vx: 0, vy: 0, liveData: false, route: '/discipline-tracker' },
@@ -103,7 +103,7 @@ const EDGES: EdgeData[] = [
   { source: 'performance', target: 'health-report', label: 'Health metrics derived' },
   { source: 'sniper-alerts', target: 'alert-cc', label: 'Sniper alerts routed' },
   { source: 'streaming-cc', target: 'streaming-studio', label: 'Stream data syncs' },
-  { source: 'telegram-bot', target: 'alert-cc', label: 'Bot alerts forwarded' },
+  { source: 'telegram-bot', target: 'alert-cc', label: 'Cpu alerts forwarded' },
   { source: 'trade-planner', target: 'journal', label: 'Plans become trade records' },
   { source: 'chart-tools', target: 'backtest', label: 'Chart data feeds backtest' },
   { source: 'market-mechanics', target: 'fundamental-analysis', label: 'Mechanics insights enrich analysis' },
@@ -390,7 +390,7 @@ export default function NeuralBrainMap() {
         </div>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5">
-            <Pulse className="w-3 h-3 text-purple-400 animate-pulse" />
+            <Activity className="w-3 h-3 text-purple-400 animate-pulse" />
             <span className="text-purple-400 text-xs font-bold uppercase tracking-wider">{brainStatus}</span>
           </div>
           <div className="h-4 w-px bg-[rgba(212,175,55,0.2)]" />
@@ -841,7 +841,7 @@ export default function NeuralBrainMap() {
 
                 {/* Cross-Page Data Flow Summary */}
                 <div className="mt-6">
-                  <SectionHeader title="Data Flow Summary" icon={Workflow} />
+                  <SectionHeader title="Data Flow Summary" icon={Network} />
                   <div className="space-y-2 mt-2">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="text-[#666]">Active data streams</span>

@@ -1,11 +1,11 @@
 import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Wallet, TrendingUp, TrendingDown, Plus, Trash2, RefreshCw, ArrowUpRight,
-  ArrowDownRight, PieChart as PieIcon, BarChart3, Activity, Shield, AlertTriangle,
-  CheckCircle, Globe, DollarSign, Percent, Target, Layers, Zap, Eye, EyeOff, Crown
+  Wallet, TrendingUp, TrendingDown, RefreshCcw, ArrowUpRight,
+  ArrowDownRight, PieChart as PieIcon, BarChart2, Activity, Shield, AlertTriangle,
+  CheckCircle, Globe, Target, Layers, Zap, Eye, Award
 } from 'lucide-react';
-import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, AreaChart, Area, Legend } from 'recharts';
+import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, TrendingUp as RechartsTrend, Line, CartesianGrid, AreaChart, Area, Legend } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 interface Account {
@@ -180,13 +180,13 @@ export default function PortfolioDashboard() {
           </div>
           <div className="flex items-center gap-2">
             <button onClick={() => setHideValues(v => !v)} className="p-2 rounded-lg bg-black/60 border border-[rgba(212,175,55,0.12)] text-[#777] hover:text-[#D4AF37] hover:border-[rgba(212,175,55,0.3)] transition-all">
-              {hideValues ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              {hideValues ? <Eye className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
             <button onClick={refresh} className="p-2 rounded-lg bg-black/60 border border-[rgba(212,175,55,0.12)] text-[#777] hover:text-[#D4AF37] hover:border-[rgba(212,175,55,0.3)] transition-all">
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCcw className="w-4 h-4" />
             </button>
             <button onClick={() => setShowForm(f => !f)} className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF37] text-black font-bold text-xs hover:bg-[#e6c44a] transition-all">
-              <Plus className="w-3.5 h-3.5" /> Add Account
+              <Target className="w-3.5 h-3.5" /> Add Account
             </button>
           </div>
         </motion.div>
@@ -205,7 +205,7 @@ export default function PortfolioDashboard() {
                     <option value="Challenge">Challenge</option><option value="Phase 2">Phase 2</option><option value="Funded">Funded</option>
                   </select>
                   <button onClick={addAccount} className="col-span-2 md:col-span-1 flex items-center justify-center gap-1.5 py-2 rounded-lg bg-[#D4AF37] text-black font-bold text-xs hover:bg-[#e6c44a] transition">
-                    <Plus className="w-3.5 h-3.5" /> Add
+                    <Target className="w-3.5 h-3.5" /> Add
                   </button>
                 </div>
               </GlowCard>
@@ -218,7 +218,7 @@ export default function PortfolioDashboard() {
           <StatBadge icon={Wallet} label="Total Equity" value={hideValues ? '•••••' : fmt(totalEquity)} sub={`${accounts.length} account${accounts.length !== 1 ? 's' : ''}`} glow color="#D4AF37" />
           <StatBadge icon={totalReturn >= 0 ? TrendingUp : TrendingDown} label="Combined Return" value={hideValues ? '•••' : fmtPct(totalReturn)} sub={`from ${hideValues ? '•••••' : fmt(totalStart)}`} color={totalReturn >= 0 ? '#4ade80' : '#f87171'} glow />
           <StatBadge icon={Globe} label="Accounts" value={String(accounts.length)} sub={accounts.filter(a => a.accountType === 'Funded').length + ' funded'} color="#60a5fa" />
-          <StatBadge icon={Crown} label="Best Performer" value={bestPerformer.length > 12 ? bestPerformer.slice(0, 12) + '…' : bestPerformer} sub="highest return" color="#c084fc" />
+          <StatBadge icon={Award} label="Best Performer" value={bestPerformer.length > 12 ? bestPerformer.slice(0, 12) + '…' : bestPerformer} sub="highest return" color="#c084fc" />
           <StatBadge icon={Shield} label="Max Drawdown" value={combinedDD.toFixed(1) + '%'} sub={combinedDD > 3 ? '⚠ caution' : 'within limits'} color={combinedDD > 4 ? '#f87171' : combinedDD > 3 ? '#fb923c' : '#4ade80'} glow={combinedDD > 3} />
         </motion.div>
 
@@ -242,7 +242,7 @@ export default function PortfolioDashboard() {
                         <p className="text-[10px] text-[#555] mt-0.5">{acc.broker} · {acc.currency}</p>
                       </div>
                       <button onClick={() => removeAccount(acc.id)} className="p-1 rounded text-[#444] hover:text-red-400 opacity-0 group-hover:opacity-100 transition-all">
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <XCircle className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     <div className="pl-2 space-y-2.5">
@@ -285,7 +285,7 @@ export default function PortfolioDashboard() {
         {/* Comparison + Pie */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           <GlowCard className="p-4">
-            <SectionHeader title="Account Comparison" badge="Balance vs Equity" icon={BarChart3} />
+            <SectionHeader title="Account Comparison" badge="Balance vs Equity" icon={BarChart2} />
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={comparisonData} barGap={2} barCategoryGap="20%">
@@ -336,7 +336,7 @@ export default function PortfolioDashboard() {
           <SectionHeader title="Combined Equity Curve" badge="30-Day Projection" icon={Activity} />
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={curveData}>
+              <RechartsTrend data={curveData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(212,175,55,0.06)" />
                 <XAxis dataKey="day" tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: 'rgba(212,175,55,0.1)' }} label={{ value: 'Days', position: 'insideBottomRight', fill: '#444', fontSize: 10 }} />
                 <YAxis tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: 'rgba(212,175,55,0.1)' }} tickFormatter={(v: any) => '$' + (v / 1000).toFixed(0) + 'k'} />
@@ -345,7 +345,7 @@ export default function PortfolioDashboard() {
                 {accounts.map((acc, i) => (
                   <Line key={acc.id} type="monotone" dataKey={acc.name} stroke={COLORS[i % COLORS.length]} strokeWidth={2} dot={false} activeDot={{ r: 4, strokeWidth: 0 }} />
                 ))}
-              </LineChart>
+              </RechartsTrend>
             </ResponsiveContainer>
           </div>
         </GlowCard>

@@ -2,16 +2,16 @@ import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import {
   Brain, Heart, TrendingUp, TrendingDown, Zap, Target, Activity,
-  Smile, Frown, Meh, AlertTriangle, CheckCircle, RefreshCw, ArrowRight,
-  Flame, Sparkles, BarChart3, Eye, Thermometer, Shield, Award
+  AlertTriangle, CheckCircle, RefreshCcw, ArrowRight,
+  Flame, Sparkles, BarChart2, Eye, Shield, Award, Star
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Cell, PieChart, Pie } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Line, CartesianGrid, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Cell, PieChart, Pie } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 const EMOTIONS = ['Confident','Neutral','Cautious','Excited','Fearful','Frustrated','Calm'] as const;
 const CONFIDENCE_MAP: Record<string, number> = { Confident: 9, Calm: 8, Excited: 7, Neutral: 5, Cautious: 4, Fearful: 3, Frustrated: 2 };
-const EMOTION_ICONS: Record<string, any> = { Confident: Sparkles, Calm: Smile, Excited: Zap, Neutral: Meh, Cautious: Eye, Fearful: AlertTriangle, Frustrated: Frown };
+const EMOTION_ICONS: Record<string, any> = { Confident: Sparkles, Calm: Star, Excited: Zap, Neutral: Minus, Cautious: Eye, Fearful: AlertTriangle, Frustrated: AlertTriangle };
 const EMOTION_COLORS: Record<string, string> = { Confident: '#22c55e', Calm: '#3b82f6', Excited: '#f59e0b', Neutral: '#8b8b8b', Cautious: '#a78bfa', Fearful: '#ef4444', Frustrated: '#f97316' };
 const MOOD_EMOJIS = ['😊','😌','😐','😬','😰','😤','🔥'];
 const NEGATIVE_EMOTIONS = new Set(['Fearful','Frustrated']);
@@ -283,13 +283,13 @@ export default function PsychologyEngine() {
         <motion.button whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}
           onClick={() => { setLoading(true); fetch('/api/journal/trades').then(r => r.json()).then((d: any) => { setTrades(Array.isArray(d) ? d : d.trades || []); setLoading(false); }); }}
           className="flex items-center gap-2 px-4 py-2 rounded-lg border border-[rgba(212,175,55,0.2)] bg-[rgba(212,175,55,0.05)] text-[#D4AF37] text-xs font-bold hover:bg-[rgba(212,175,55,0.1)] transition-colors">
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          <RefreshCcw className="w-3.5 h-3.5" /> Refresh
         </motion.button>
       </motion.div>
 
       {/* Stats Row */}
       <motion.div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6" variants={stagger} initial="initial" animate="animate">
-        <StatBadge icon={BarChart3} label="Trades Analyzed" value={String(emotionalTrades.length)} sub="with emotion data" />
+        <StatBadge icon={BarChart2} label="Trades Analyzed" value={String(emotionalTrades.length)} sub="with emotion data" />
         <StatBadge icon={Sparkles} label="Best Emotion" value={bestEmotion} color={EMOTION_COLORS[bestEmotion] || '#D4AF37'} glow />
         <StatBadge icon={Flame} label="Tilt Score" value={`${streaks.tiltScore.toFixed(0)}%`} sub={streaks.tiltWarning ? '⚠️ Tilt detected' : 'Within normal'} color={streaks.tiltWarning ? '#ef4444' : '#22c55e'} glow={streaks.tiltWarning} />
         <StatBadge icon={Shield} label="Recovery Speed" value={`${radarData[2]?.value || 0}/100`} sub="post-loss bounce back" />
@@ -309,7 +309,7 @@ export default function PsychologyEngine() {
               <SectionHeader title="Emotion Performance Matrix" badge="CORE" icon={Target} />
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                 {emotionMatrix.filter(e => e.count > 0).map((em, i) => {
-                  const Icon = EMOTION_ICONS[em.emotion] || Meh;
+                  const Icon = EMOTION_ICONS[em.emotion] || Minus;
                   const isBest = i === 0;
                   return (
                     <motion.div key={em.emotion} whileHover={{ scale: 1.02 }}
@@ -423,7 +423,7 @@ export default function PsychologyEngine() {
                   <p className="text-[10px] text-[#666] uppercase tracking-wider">Longest Negative Streak</p>
                 </div>
                 <div className="rounded-xl border border-[rgba(212,175,55,0.2)] bg-[rgba(212,175,55,0.05)] p-4 text-center">
-                  <Thermometer className="w-6 h-6 text-[#D4AF37] mx-auto mb-2" />
+                  <Flame className="w-6 h-6 text-[#D4AF37] mx-auto mb-2" />
                   <p className="text-2xl font-black text-[#D4AF37]">{streaks.tiltScore.toFixed(0)}%</p>
                   <p className="text-[10px] text-[#666] uppercase tracking-wider">Tilt Score</p>
                 </div>
@@ -462,7 +462,7 @@ export default function PsychologyEngine() {
           {/* Mood Tracker */}
           <motion.div {...fadeUp} transition={{ delay: 0.3 }} className="mb-6">
             <GlowCard className="p-4 md:p-6">
-              <SectionHeader title="Mood Tracker" icon={Smile} badge="DAILY LOG" />
+              <SectionHeader title="Mood Tracker" icon={Star} badge="DAILY LOG" />
               <div className="flex items-center gap-3 mb-4">
                 {moodEmojis.map(m => (
                   <button key={m.label} onClick={() => setMoodInput(p => ({ ...p, mood: m.label }))}

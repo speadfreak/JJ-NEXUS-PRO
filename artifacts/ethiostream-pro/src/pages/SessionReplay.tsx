@@ -1,10 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Play, Pause, SkipForward, SkipBack, RefreshCw, Clock, Target,
+  Play, Pause, SkipForward, SkipBack, RefreshCcw, Clock, Target,
   TrendingUp, TrendingDown, Zap, Eye, Calendar, ArrowRight,
-  AlertTriangle, CheckCircle, XCircle, Minus, Film, Camera,
-  FastForward, Rewind, Volume2, Maximize, BarChart3, Activity, Flame
+  AlertTriangle, CheckCircle, XCircle, Minus, Volume2, Maximize2, BarChart2, Activity, Flame
 } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
@@ -146,7 +145,7 @@ export default function SessionReplay() {
   if (!trades.length) return (
     <div className="min-h-screen bg-[#0a0a0a] flex items-center justify-center">
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-center">
-        <Film className="w-16 h-16 mx-auto mb-4 text-[#333]" />
+        <Eye className="w-16 h-16 mx-auto mb-4 text-[#333]" />
         <p className="text-[#555] text-sm">No trading sessions recorded yet.</p>
         <p className="text-[#444] text-xs mt-1">Complete trades in your journal to generate replays.</p>
       </motion.div>
@@ -159,7 +158,7 @@ export default function SessionReplay() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#D4AF37] to-[#8B6914] flex items-center justify-center">
-            <Film className="w-5 h-5 text-black" />
+            <Eye className="w-5 h-5 text-black" />
           </div>
           <div>
             <h1 className="text-white font-bold text-lg tracking-tight">Session Replay</h1>
@@ -173,15 +172,15 @@ export default function SessionReplay() {
           </div>
           <motion.button whileTap={{ scale: 0.95 }} onClick={reset}
             className="p-2 rounded-lg bg-black/60 border border-[rgba(212,175,55,0.15)] text-[#777] hover:text-[#D4AF37] transition-colors">
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCcw className="w-4 h-4" />
           </motion.button>
         </div>
       </div>
 
       {/* Stats Row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <StatBadge icon={Camera} label="Sessions Recorded" value={String(sessions.length)} sub="Total captured" color={GOLD} />
-        <StatBadge icon={BarChart3} label="Total Trades" value={String(trades.length)} sub="Across all sessions" color="#60a5fa" />
+        <StatBadge icon={Eye} label="Sessions Recorded" value={String(sessions.length)} sub="Total captured" color={GOLD} />
+        <StatBadge icon={BarChart2} label="Total Trades" value={String(trades.length)} sub="Across all sessions" color="#60a5fa" />
         <StatBadge icon={Activity} label="Avg Session Score" value={`${avgSc}%`} sub="Win rate average" color="#a78bfa" />
         <StatBadge icon={TrendingUp} label="Best Session" value={bestS ? bestS.d.slice(5) : '—'} sub={bestS ? `+${bestS.p.toFixed(1)} pips` : 'N/A'} color="#22c55e" glow />
       </div>
@@ -232,7 +231,7 @@ export default function SessionReplay() {
 
         {/* Timeline & Controls */}
         <GlowCard className="lg:col-span-6 p-4">
-          <SectionHeader title="Replay Timeline" badge={`${sTrades.length} trades`} icon={Film} />
+          <SectionHeader title="Replay Timeline" badge={`${sTrades.length} trades`} icon={Eye} />
           <div className="flex items-center justify-center gap-3 mb-4">
             <motion.button whileTap={{ scale: 0.9 }} onClick={() => { setCIdx(i => Math.max(-1, i - 1)); setDone(false); }} className="p-2 rounded-lg bg-black/60 border border-[rgba(212,175,55,0.15)] text-[#777] hover:text-white transition-colors"><SkipBack className="w-4 h-4" /></motion.button>
             <motion.button whileTap={{ scale: 0.9 }} onClick={togglePlay}
@@ -398,7 +397,7 @@ export default function SessionReplay() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Session Stats */}
         <GlowCard className="p-4">
-          <SectionHeader title="Session Statistics" badge={sGrade()} icon={BarChart3} />
+          <SectionHeader title="Session Statistics" badge={sGrade()} icon={BarChart2} />
           {cIdx >= 0 ? (
             <div className="grid grid-cols-2 gap-3">
               <div className="p-3 rounded-lg bg-black/40 border border-[rgba(212,175,55,0.08)]">

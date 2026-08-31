@@ -2,10 +2,10 @@ import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Sparkles, TrendingUp, TrendingDown, Target, Zap, Clock, AlertTriangle,
-  BarChart3, Activity, ArrowUpRight, ArrowDownRight, Globe, RefreshCw,
-  Brain, Eye, ChevronDown, ChevronUp, Info, Shield, Flame
+  BarChart2, Activity, ArrowUpRight, ArrowDownRight, Globe, RefreshCcw,
+  Brain, Eye, ChevronDown, ChevronRight, Shield, Flame
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, AreaChart, Area, Cell, ReferenceLine } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Line, CartesianGrid, AreaChart, Area, Cell, ReferenceLine } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 /* ─── constants ─── */
@@ -224,7 +224,7 @@ export default function PipOracle() {
           </div>
           <button onClick={fetchData} disabled={loading}
             className="w-9 h-9 rounded-lg border border-[rgba(212,175,55,0.2)] flex items-center justify-center text-[#777] hover:text-[#D4AF37] hover:border-[rgba(212,175,55,0.4)] transition-all disabled:opacity-40">
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCcw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
           {lastUpdated && <span className="text-[10px] text-[#444] hidden sm:inline">Updated {lastUpdated}</span>}
         </div>
@@ -233,7 +233,7 @@ export default function PipOracle() {
       {/* STAT BADGES */}
       <motion.div initial="hidden" animate="show" variants={fadeUp} transition={{ delay: 0.1 }}
         className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatBadge icon={BarChart3} label="Events Monitored" value={String(predictions.length)} sub={pair} color="#D4AF37" />
+        <StatBadge icon={BarChart2} label="Events Monitored" value={String(predictions.length)} sub={pair} color="#D4AF37" />
         <StatBadge icon={Target} label="Avg Predicted Move" value={`~${avgPredictedMove}`} sub="pips" color="#f97316" glow />
         <StatBadge icon={Shield} label="Your Edge" value={`${avgEdge}%`} sub="win rate on events" color="#22c55e" />
         <StatBadge icon={Brain} label="Confidence Score" value={`${avgConfidence}%`} sub={avgConfidence >= 70 ? 'High' : avgConfidence >= 55 ? 'Moderate' : 'Low'} color={avgConfidence >= 70 ? '#D4AF37' : '#888'} />
@@ -245,7 +245,7 @@ export default function PipOracle() {
           <SectionHeader title="Upcoming High-Impact Events" badge={`${predictions.length} PREDICTIONS`} icon={Zap} />
           {loading ? (
             <div className="flex items-center justify-center py-16 text-[#555]">
-              <RefreshCw className="w-5 h-5 animate-spin mr-3" /><span className="text-sm">The Oracle is scanning the cosmos...</span>
+              <RefreshCcw className="w-5 h-5 animate-spin mr-3" /><span className="text-sm">The Oracle is scanning the cosmos...</span>
             </div>
           ) : predictions.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-[#555] gap-3">
@@ -295,7 +295,7 @@ export default function PipOracle() {
                             style={{ color: RISK_COLORS[pred.riskLevel], borderColor: `${RISK_COLORS[pred.riskLevel]}40`, background: `${RISK_COLORS[pred.riskLevel]}10` }}>
                             {pred.riskLevel}
                           </span>
-                          {expandedEvent === pred.eventId ? <ChevronUp className="w-4 h-4 text-[#555]" /> : <ChevronDown className="w-4 h-4 text-[#555]" />}
+                          {expandedEvent === pred.eventId ? <ChevronRight className="w-4 h-4 text-[#555]" /> : <ChevronDown className="w-4 h-4 text-[#555]" />}
                         </div>
                       </div>
                       <AnimatePresence>
@@ -364,19 +364,19 @@ export default function PipOracle() {
           <SectionHeader title="Oracle Accuracy Tracker" badge={`${accuracyHistory.filter((h: any) => h.pair === pair).length} SESSIONS`} icon={Activity} />
           {accuracyChartData.length < 2 ? (
             <div className="flex flex-col items-center justify-center h-52 text-[#444] text-sm gap-2">
-              <BarChart3 className="w-8 h-8 text-[#222]" />
+              <BarChart2 className="w-8 h-8 text-[#222]" />
               <span>Accuracy builds with each session</span>
             </div>
           ) : (
             <ResponsiveContainer width="100%" height={200}>
-              <LineChart data={accuracyChartData}>
+              <RechartsTrend data={accuracyChartData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1a1a1a" />
                 <XAxis dataKey="name" tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: '#222' }} />
                 <YAxis tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: '#222' }} domain={[0, 100]} />
                 <Tooltip content={<GoldTooltip />} />
                 <Line type="monotone" dataKey="confidence" name="Confidence %" stroke="#D4AF37" strokeWidth={2} dot={{ fill: '#D4AF37', r: 3 }} activeDot={{ r: 5 }} />
                 <Line type="monotone" dataKey="move" name="Avg Move (pips)" stroke="#f97316" strokeWidth={1.5} strokeDasharray="4 2" dot={false} />
-              </LineChart>
+              </RechartsTrend>
             </ResponsiveContainer>
           )}
         </GlowCard>

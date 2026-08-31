@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import {
-  Map, Layers, Eye, RefreshCw, Zap, Target, Activity, Globe,
-  BarChart3, ArrowUpRight, ArrowDownRight, TrendingUp, Crosshair,
-  AlertTriangle, Shield, Flame, Sparkles, Maximize2, Search
+  Map, Layers, Eye, RefreshCcw, Zap, Target, Activity, Globe,
+  BarChart2, ArrowUpRight, ArrowDownRight, TrendingUp, Crosshair,
+  AlertTriangle, Shield, Flame, Sparkles, Maximize2, Eye as SearchIcon
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
@@ -241,7 +241,7 @@ export default function LiquidityHeatmap() {
           </div>
           <button onClick={() => { setTrades([]); fetch('/api/journal/trades', { cache: 'no-store' }).then(r => r.json()).then((d: any) => setTrades(Array.isArray(d) ? d : [])); }}
             className="p-2 rounded-lg border border-[rgba(212,175,55,0.2)] text-[#666] hover:text-[var(--gold)] hover:border-[var(--gold)] transition-colors">
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCcw className="w-4 h-4" />
           </button>
         </div>
       </motion.div>
@@ -313,7 +313,7 @@ export default function LiquidityHeatmap() {
 
       <motion.div className="mb-6" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}>
         <GlowCard className="p-4">
-          <SectionHeader title="Session Comparison" icon={BarChart3} />
+          <SectionHeader title="Session Comparison" icon={BarChart2} />
           <div className="h-48">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={sessionStats}>

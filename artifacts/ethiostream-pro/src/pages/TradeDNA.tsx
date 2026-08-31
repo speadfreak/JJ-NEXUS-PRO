@@ -2,11 +2,11 @@ import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { useLocation } from 'wouter';
 import {
-  Dna, Target, Clock, TrendingUp, Brain, Heart, Zap, BarChart3,
-  Award, Flame, Activity, Sun, Moon, Globe, Fingerprint, Sparkles,
-  ArrowRight, RefreshCw, AlertTriangle, CheckCircle
+  Dna, Target, Clock, TrendingUp, Brain, Heart, Zap, BarChart2,
+  Award, Flame, Activity, Sun, Globe, Scan, Sparkles,
+  ArrowRight, RefreshCcw, AlertTriangle, CheckCircle
 } from 'lucide-react';
-import { RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, LineChart, Line, CartesianGrid } from 'recharts';
+import { RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, Line, CartesianGrid } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 const GOLD = '#D4AF37';
@@ -302,18 +302,18 @@ export default function TradeDNA() {
       <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-black/50 border border-[rgba(212,175,55,0.25)] flex items-center justify-center">
-            <Fingerprint className="w-5 h-5 text-[var(--gold)]" />
+            <Scan className="w-5 h-5 text-[var(--gold)]" />
           </div>
           <div>
             <h1 className="text-white text-xl md:text-2xl font-bold flex items-center gap-2">
-              Trade DNA Fingerprint <Dna className="w-5 h-5 text-[var(--gold)]" />
+              Trade DNA Scan <Dna className="w-5 h-5 text-[var(--gold)]" />
             </h1>
             <p className="text-[#777] text-xs mt-0.5">Behavioral analysis of your last {last50.length} trades</p>
           </div>
           <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full text-[9px] font-black bg-[rgba(212,175,55,0.15)] text-[var(--gold)] border border-[rgba(212,175,55,0.3)] uppercase tracking-widest">Behavioral AI</span>
         </div>
         <button onClick={() => window.location.reload()} className="flex items-center gap-2 px-4 py-2 rounded-lg border border-[rgba(212,175,55,0.2)] text-[#888] text-xs font-bold hover:border-[var(--gold)] hover:text-[var(--gold)] transition-all self-start">
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          <RefreshCcw className="w-3.5 h-3.5" /> Refresh
         </button>
       </motion.div>
 
