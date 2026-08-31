@@ -2243,7 +2243,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 </div>
                 <div className="p-4 overflow-x-auto">
                   <div className="flex gap-4 min-w-max">
-                    {STREAK_CALENDAR.map(mc => {
+                    {STREAK_CALENDAR.map(mc => (
                       <div key={mc.month} className="flex flex-col gap-1">
                         <p className="text-[#555] text-xs font-bold uppercase tracking-wider mb-1">{mc.month}</p>
                         <div className="grid gap-1" style={{ gridTemplateColumns: 'repeat(7, 1fr)' }}>
