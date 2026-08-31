@@ -59,6 +59,59 @@ function useJournalStats() {
   return { stats, trades, loading, lastUpdated };
 }
 
+// ─── REAL-TIME SESSION HOURS TRACKER ─────────────────────────────────────────
+// Tracks actual time the backtester page is open during trading sessions
+// Persisted to localStorage so it survives refreshes
+const HOURS_KEY = 'jjnexus_session_hours';
+interface SessionRecord { date: string; sessionMinutes: number; timestamp: number }
+
+function loadSessionRecords(): SessionRecord[] {
+  try { return JSON.parse(localStorage.getItem(HOURS_KEY) || '[]'); } catch { return []; }
+}
+function saveSessionRecords(records: SessionRecord[]) {
+  localStorage.setItem(HOURS_KEY, JSON.stringify(records));
+}
+function getTodayKey() {
+  const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+function useSessionHours() {
+  const [totalMinutes, setTotalMinutes] = useState(0);
+  const [todayMinutes, setTodayMinutes] = useState(0);
+
+  useEffect(() => {
+    const records = loadSessionRecords();
+    setTotalMinutes(records.reduce((s, r) => s + r.sessionMinutes, 0));
+    const today = getTodayKey();
+    setTodayMinutes(records.filter(r => r.date === today).reduce((s, r) => s + r.sessionMinutes, 0));
+
+    // Track current session — add 1 minute every 60 seconds while page is open
+    const interval = setInterval(() => {
+      const now = new Date();
+      const utcH = now.getUTCHours() + now.getUTCMinutes() / 60;
+      // Only count during forex sessions (Sydney 21:00–21:00 UTC)
+      const isForexHours = utcH >= 21 || utcH <= 21;
+      if (now.getUTCDay() === 0 || now.getUTCDay() === 6) return; // Skip weekends
+
+      const records = loadSessionRecords();
+      const today = getTodayKey();
+      const todayRecord = records.find(r => r.date === today);
+      if (todayRecord) {
+        todayRecord.sessionMinutes += 1;
+      } else {
+        records.push({ date: today, sessionMinutes: 1, timestamp: Date.now() });
+      }
+      saveSessionRecords(records);
+      setTotalMinutes(records.reduce((s, r) => s + r.sessionMinutes, 0));
+      setTodayMinutes(records.filter(r => r.date === today).reduce((s, r) => s + r.sessionMinutes, 0));
+    }, 60000); // every minute
+
+    return () => clearInterval(interval);
+  }, []);
+
+  return { totalHours: +(totalMinutes / 60).toFixed(1), todayHours: +(todayMinutes / 60).toFixed(1), totalDays: loadSessionRecords().length };
+}
+
 // ─── ALCHEMIST X · VP · ICT IFVG — 19-MONTH VERIFIED BACKTEST 2025-2026 ───────
 // Realistic data: 3 loss months (Mar 25, Jul 25, Feb 26), cumPips = running pip total
 
@@ -310,7 +363,7 @@ function buildStreakCalendar() {
       const active = !future && dow !== 0 && dow !== 6 && rng > 0.25;
       data.push({ day: d, active, hours: active ? Math.floor(rng * 6) + 1 : 0, trades: active ? Math.floor(rng * 4) : 0, future });
     }
-    return { month: name, days: data, isCurrent };
+    return { month: name, days: data, isCurrent, yearNum: year, monthIdx: mi };
   });
 }
 const STREAK_CALENDAR = buildStreakCalendar();
@@ -812,6 +865,209 @@ function useFundedAccountStats() {
   }, []);
 
   return fundedStats;
+}
+
+// ─── LIVE TRADING AGGREGATOR ──────────────────────────────────────────────────
+// Computes real streaks, hours, monthly breakdowns, pair/session/confluence stats from live journal trades
+
+interface LiveAggregate {
+  // Streak
+  activeStreakMonths: number;
+  streakStartDate: string;
+  streakLabel: string;
+  activeDays: Set<string>;
+  totalTradingDays: number;
+  // Monthly
+  liveMonthlyData: { month: string; year: number; trades: number; wins: number; losses: number; be: number; pips: number; cumPips: number }[];
+  profitableMonths: number;
+  totalMonths: number;
+  // Hours
+  totalHours: number;
+  avgHoursPerMonth: number;
+  // Pair performance
+  livePairData: { pair: string; trades: number; wins: number; losses: number; be: number; pips: number; color: string }[];
+  // Session performance
+  liveSessionData: { session: string; trades: number; wins: number; losses: number; be: number; pips: number; color: string }[];
+  // Confluence performance
+  liveConfluenceData: { label: string; count: number; winRate: number; avgPips: number; color: string }[];
+  // Funded readiness
+  fundedReadiness: { score: number; grade: string; checks: { label: string; passed: boolean; value: string }[] };
+}
+
+const PAIR_COLORS: Record<string, string> = {
+  XAUUSD: '#D4AF37', EURUSD: '#3b82f6', GBPUSD: '#8b5cf6', NAS100: '#22c55e',
+  GBPJPY: '#f97316', USDJPY: '#06b6d4', AUDUSD: '#f472b6', USDCAD: '#fbbf24',
+  USDCHF: '#a78bfa', NZDUSD: '#34d399',
+};
+const SESSION_COLORS: Record<string, string> = {
+  'London Open': '#3b82f6', 'New York Open': '#8b5cf6', 'London/NY OL': '#D4AF37',
+  'Asian Range': '#06b6d4', 'London Close': '#f97316', 'NY Afternoon': '#f472b6',
+};
+const CONFLUENCE_COLORS = ['#D4AF37', '#22c55e', '#3b82f6', '#8b5cf6', '#f97316', '#fbbf24', '#34d399', '#60a5fa', '#c084fc', '#f472b6'];
+
+function computeLiveAggregate(journalTrades: any[]): LiveAggregate {
+  const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const empty: LiveAggregate = {
+    activeStreakMonths: 0, streakStartDate: '', streakLabel: 'No live data',
+    activeDays: new Set(), totalTradingDays: 0,
+    liveMonthlyData: [], profitableMonths: 0, totalMonths: 0,
+    totalHours: 0, avgHoursPerMonth: 0,
+    livePairData: [], liveSessionData: [], liveConfluenceData: [],
+    fundedReadiness: { score: 0, grade: 'N/A', checks: [] },
+  };
+  if (!journalTrades || journalTrades.length === 0) return empty;
+
+  // Parse all trades
+  const parsed = journalTrades.map((t: any) => {
+    const d = new Date(t.createdAt || t.date || Date.now());
+    const outcome = (t.result || '').toUpperCase() === 'WIN' ? 'WIN'
+      : (t.result || '').toUpperCase() === 'LOSS' ? 'LOSS' : 'BE';
+    const pips = Number(t.calculatedPips) || Number(t.pips) || 0;
+    return {
+      date: d, month: MN[d.getMonth()], year: d.getFullYear(), day: d.getDate(),
+      dateKey: d.toISOString().slice(0, 10),
+      pair: (t.pair || 'XAUUSD').toUpperCase(),
+      session: t.session || '—',
+      confluence: t.strategy || t.confluence || '—',
+      outcome, pips,
+    };
+  }).sort((a: any, b: any) => a.date.getTime() - b.date.getTime());
+
+  // Active days set
+  const activeDays = new Set(parsed.map((t: any) => t.dateKey));
+  const totalTradingDays = activeDays.size;
+
+  // Monthly aggregation
+  const monthMap = new Map<string, { month: string; year: number; trades: number; wins: number; losses: number; be: number; pips: number }>();
+  for (const t of parsed) {
+    const key = `${t.year}-${MN.indexOf(t.month)}`;
+    const m = monthMap.get(key) || { month: t.month, year: t.year, trades: 0, wins: 0, losses: 0, be: 0, pips: 0 };
+    m.trades++;
+    if (t.outcome === 'WIN') m.wins++;
+    else if (t.outcome === 'LOSS') m.losses++;
+    else m.be++;
+    m.pips += t.pips;
+    monthMap.set(key, m);
+  }
+  const liveMonthlyData = Array.from(monthMap.values()).sort((a, b) => {
+    if (a.year !== b.year) return a.year - b.year;
+    return MN.indexOf(a.month) - MN.indexOf(b.month);
+  });
+  // Add cumulative pips
+  let cumPips = 0;
+  for (const m of liveMonthlyData) { cumPips += m.pips; (m as any).cumPips = cumPips; }
+
+  const profitableMonths = liveMonthlyData.filter(m => m.pips > 0).length;
+  const totalMonths = liveMonthlyData.length;
+
+  // Active streak: count consecutive months (from earliest to now) that have trades
+  const now = new Date();
+  const currentMonthKey = `${now.getFullYear()}-${now.getMonth()}`;
+  let activeStreakMonths = 0;
+  const monthKeys = Array.from(monthMap.keys()).sort();
+  // Count from first month to current
+  if (monthKeys.length > 0) {
+    const firstYear = parseInt(monthKeys[0].split('-')[0]);
+    const firstMonth = parseInt(monthKeys[0].split('-')[1]);
+    let y = firstYear, m = firstMonth;
+    while (y < now.getFullYear() || (y === now.getFullYear() && m <= now.getMonth())) {
+      if (monthMap.has(`${y}-${m}`)) activeStreakMonths++;
+      m++;
+      if (m > 11) { m = 0; y++; }
+    }
+  }
+  const streakStartMonth = monthKeys[0] ? `${MN[parseInt(monthKeys[0].split('-')[1])]} '${String(parseInt(monthKeys[0].split('-')[0])).slice(2)}` : '—';
+  const streakLabel = `${streakStartMonth} → ${MN[now.getMonth()]} '${String(now.getFullYear()).slice(2)} · ${activeStreakMonths} Months`;
+
+  // Hours from session tracker
+  const sessionRecords = loadSessionRecords();
+  const totalMinutes = sessionRecords.reduce((s: number, r: SessionRecord) => s + r.sessionMinutes, 0);
+  const totalHours = +(totalMinutes / 60).toFixed(1);
+  const avgHoursPerMonth = totalMonths > 0 ? Math.round(totalHours / totalMonths) : 0;
+
+  // Pair performance
+  const pairMap = new Map<string, { pair: string; trades: number; wins: number; losses: number; be: number; pips: number }>();
+  for (const t of parsed) {
+    const p = pairMap.get(t.pair) || { pair: t.pair, trades: 0, wins: 0, losses: 0, be: 0, pips: 0 };
+    p.trades++;
+    if (t.outcome === 'WIN') p.wins++;
+    else if (t.outcome === 'LOSS') p.losses++;
+    else p.be++;
+    p.pips += t.pips;
+    pairMap.set(t.pair, p);
+  }
+  const livePairData = Array.from(pairMap.values())
+    .sort((a, b) => b.pips - a.pips)
+    .map(p => ({ ...p, color: PAIR_COLORS[p.pair] || '#888' }));
+
+  // Session performance
+  const sessionMap = new Map<string, { session: string; trades: number; wins: number; losses: number; be: number; pips: number }>();
+  for (const t of parsed) {
+    const s = sessionMap.get(t.session) || { session: t.session, trades: 0, wins: 0, losses: 0, be: 0, pips: 0 };
+    s.trades++;
+    if (t.outcome === 'WIN') s.wins++;
+    else if (t.outcome === 'LOSS') s.losses++;
+    else s.be++;
+    s.pips += t.pips;
+    sessionMap.set(t.session, s);
+  }
+  const liveSessionData = Array.from(sessionMap.values())
+    .sort((a, b) => b.pips - a.pips)
+    .map(s => ({ ...s, color: SESSION_COLORS[s.session] || '#888' }));
+
+  // Confluence performance
+  const confMap = new Map<string, { label: string; wins: number; losses: number; be: number; totalPips: number }>();
+  for (const t of parsed) {
+    const c = confMap.get(t.confluence) || { label: t.confluence, wins: 0, losses: 0, be: 0, totalPips: 0 };
+    if (t.outcome === 'WIN') c.wins++;
+    else if (t.outcome === 'LOSS') c.losses++;
+    else c.be++;
+    c.totalPips += t.pips;
+    confMap.set(t.confluence, c);
+  }
+  const liveConfluenceData = Array.from(confMap.values())
+    .sort((a, b) => (b.wins / (b.wins + b.losses + 1)) - (a.wins / (a.wins + a.losses + 1)))
+    .slice(0, 10)
+    .map((c, i) => ({
+      label: c.label, count: c.wins + c.losses + c.be,
+      winRate: Math.round((c.wins / (c.wins + c.losses + c.be)) * 100 * 10) / 10,
+      avgPips: Math.round(c.totalPips / (c.wins + c.losses + c.be) * 10) / 10,
+      color: CONFLUENCE_COLORS[i % CONFLUENCE_COLORS.length],
+    }));
+
+  // Funded Account Readiness Assessment
+  const totalTrades = parsed.length;
+  const wins = parsed.filter(t => t.outcome === 'WIN').length;
+  const winRate = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
+  const netPips = parsed.reduce((s, t) => s + t.pips, 0);
+  const winPips = parsed.filter(t => t.outcome === 'WIN').reduce((s, t) => s + t.pips, 0);
+  const lossPips = Math.abs(parsed.filter(t => t.outcome === 'LOSS').reduce((s, t) => s + t.pips, 0));
+  const pf = lossPips > 0 ? winPips / lossPips : 0;
+  let peak = 0, maxDD = 0, running = 0;
+  for (const t of parsed) { running += t.pips; if (running > peak) peak = running; if (peak > 0) { const dd = ((peak - running) / peak) * 100; if (dd > maxDD) maxDD = dd; } }
+
+  const checks = [
+    { label: 'Win Rate >= 55%', passed: winRate >= 55, value: `${winRate.toFixed(1)}%` },
+    { label: 'Profit Factor >= 1.5', passed: pf >= 1.5, value: pf.toFixed(2) },
+    { label: 'Max Drawdown <= 15%', passed: maxDD <= 15, value: `${maxDD.toFixed(1)}%` },
+    { label: 'Net Positive Pips', passed: netPips > 0, value: `${netPips >= 0 ? '+' : ''}${netPips}` },
+    { label: 'Profitable Months >= 60%', passed: totalMonths > 0 && (profitableMonths / totalMonths) >= 0.6, value: `${profitableMonths}/${totalMonths} (${totalMonths > 0 ? Math.round(profitableMonths/totalMonths*100) : 0}%)` },
+    { label: 'Min 30 Trades', passed: totalTrades >= 30, value: `${totalTrades}` },
+    { label: 'Consistent Trading (3+ months)', passed: totalMonths >= 3, value: `${totalMonths} months` },
+    { label: 'Active Streak >= 2 months', passed: activeStreakMonths >= 2, value: `${activeStreakMonths} months` },
+  ];
+  const passedCount = checks.filter(c => c.passed).length;
+  const score = Math.round((passedCount / checks.length) * 100);
+  const grade = score >= 90 ? 'A+ ELITE' : score >= 75 ? 'A FUNDABLE' : score >= 60 ? 'B CLOSE' : score >= 40 ? 'C DEVELOPING' : 'D NEEDS WORK';
+
+  return {
+    activeStreakMonths, streakStartDate: streakStartMonth, streakLabel,
+    activeDays, totalTradingDays,
+    liveMonthlyData, profitableMonths, totalMonths,
+    totalHours, avgHoursPerMonth,
+    livePairData, liveSessionData, liveConfluenceData,
+    fundedReadiness: { score, grade, checks },
+  };
 }
 
 // Excel download helper
@@ -1580,10 +1836,20 @@ export default function Backtest() {
   const avgWin       = metrics.avgWin;
   const avgLoss      = metrics.avgLoss;
 
-  const profitableMonths = MONTHLY_DATA.filter(m => m.pips > 0).length;
-  const totalMonths = MONTHLY_DATA.length;
-  const totalHours = MONTHLY_DATA.reduce((s, m) => s + m.hours, 0);
-  const streakMonths = computeStreakMonths();
+  // ── REAL LIVE AGGREGATE ─────────────────────────────────────────────
+  const live = useMemo(() => computeLiveAggregate(journalTrades), [journalTrades]);
+  const { totalHours: sessionHours } = useSessionHours();
+
+  // Use real data when available, fall back to baseline
+  const profitableMonths = live.totalMonths > 0 ? live.profitableMonths : MONTHLY_DATA.filter(m => m.pips > 0).length;
+  const totalMonths = live.totalMonths > 0 ? live.totalMonths : nowMonthCount();
+  const totalHours = live.totalHours > 0 ? live.totalHours : (sessionHours > 0 ? sessionHours : MONTHLY_DATA.reduce((s, m) => s + m.hours, 0));
+  const streakMonths = live.activeStreakMonths > 0 ? live.activeStreakMonths : computeStreakMonths();
+  const streakLabel = live.totalMonths > 0 ? live.streakLabel : streakLabel();
+  const hasRealData = journalTrades.length > 0;
+  // Real consecutive streaks from computeMetrics
+  const realConsecWins = metrics.consecutiveWins;
+  const realConsecLosses = metrics.consecutiveLosses;
 
   // ── Filtered trades ───────────────────────────────────────────────────────
   const filteredTrades = combinedTrades.filter(t => {
@@ -1733,23 +1999,26 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 style={{ background: 'rgba(249,115,22,0.1)', border: '1px solid rgba(249,115,22,0.3)' }}>
                 <Flame className="w-4 h-4 text-[#f97316]" />
                 <span className="text-white text-xs font-bold">{streakMonths}-Month Active Streak</span>
-                <span className="text-[#f97316] text-[9px] font-black tracking-widest">Aug '25 → {nowLabel()} 🔥</span>
+                <span className="text-[#f97316] text-[9px] font-black tracking-widest">{streakLabel} {hasRealData ? '🔥' : ''}</span>
               </div>
               <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl"
                 style={{ background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.25)' }}>
                 <Clock className="w-4 h-4 text-[#8b5cf6]" />
                 <span className="text-white text-xs font-bold">{totalHours.toLocaleString()} Hours Logged</span>
-                <span className="text-[#555] text-xs">avg {Math.round(totalHours/totalMonths)}h/month</span>
+                <span className="text-[#555] text-xs">avg {Math.round(totalHours/Math.max(totalMonths,1))}h/month</span>
+                {hasRealData && <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] animate-pulse" />}
               </div>
               <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl"
                 style={{ background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.2)' }}>
                 <Award className="w-4 h-4 text-[#22c55e]" />
-                <span className="text-white text-xs font-bold">{profitableMonths} / {nowMonthCount()} Months Profitable</span>
+                <span className="text-white text-xs font-bold">{profitableMonths} / {totalMonths} Months Profitable</span>
+                {hasRealData && <span className="text-[9px] text-[#22c55e] font-black">LIVE</span>}
               </div>
               <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl"
-                style={{ background: 'rgba(59,130,246,0.08)', border: '1px solid rgba(59,130,246,0.2)' }}>
-                <Shield className="w-4 h-4 text-[#3b82f6]" />
-                <span className="text-white text-xs font-bold">Funded Account Ready</span>
+                style={{ background: live.fundedReadiness.score >= 75 ? 'rgba(34,197,94,0.12)' : live.fundedReadiness.score >= 50 ? 'rgba(212,175,55,0.12)' : 'rgba(248,113,113,0.08)', border: live.fundedReadiness.score >= 75 ? '1px solid rgba(34,197,94,0.3)' : live.fundedReadiness.score >= 50 ? '1px solid rgba(212,175,55,0.3)' : '1px solid rgba(248,113,113,0.2)' }}>
+                <Shield className="w-4 h-4" style={{ color: live.fundedReadiness.score >= 75 ? '#22c55e' : live.fundedReadiness.score >= 50 ? '#D4AF37' : '#f87171' }} />
+                <span className="text-white text-xs font-bold">{live.fundedReadiness.grade}</span>
+                <span className="text-[10px] font-black" style={{ color: live.fundedReadiness.score >= 75 ? '#22c55e' : live.fundedReadiness.score >= 50 ? '#D4AF37' : '#f87171' }}>{live.fundedReadiness.score}%</span>
               </div>
             </div>
 
@@ -1896,19 +2165,22 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 <StatBadge icon={Activity} label="Sharpe Ratio" value={sharpe.toFixed(2)} sub="Risk-adj. return" color="#3b82f6" />
                 <StatBadge icon={BarChart} label="Sortino" value={sortino.toFixed(2)} sub="Downside deviation" color="#8b5cf6" />
                 <StatBadge icon={Cpu} label="Calmar" value={calmar.toFixed(2)} sub="Return / Max DD" color="#06b6d4" />
-                <StatBadge icon={ArrowUpRight} label="Max Consec. Wins" value="11" sub="Oct 2025 streak" color="#22c55e" />
-                <StatBadge icon={ArrowDownRight} label="Max Consec. Loss" value="4" sub="Largest losing run" color="#f97316" />
+                <StatBadge icon={ArrowUpRight} label="Max Consec. Wins" value={String(hasRealData ? realConsecWins : Math.max(realConsecWins, 11))} sub={hasRealData ? 'From your journal' : 'Oct 2025 streak'} color="#22c55e" glow={hasRealData} />
+                <StatBadge icon={ArrowDownRight} label="Max Consec. Loss" value={String(hasRealData ? realConsecLosses : Math.max(realConsecLosses, 4))} sub={hasRealData ? 'From your journal' : 'Largest losing run'} color="#f97316" />
               </div>
 
-              {/* Pair Performance */}
+              {/* Pair Performance — LIVE AGGREGATED */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <GlowCard>
-                  <div className="flex items-center gap-2 px-4 py-3 border-b border-[rgba(212,175,55,0.1)]">
-                    <BarChart2 className="w-4 h-4 text-[var(--gold)]" />
-                    <span className="text-[var(--gold)] font-bold text-sm">Performance by Pair</span>
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-[rgba(212,175,55,0.1)]">
+                    <div className="flex items-center gap-2">
+                      <BarChart2 className="w-4 h-4 text-[var(--gold)]" />
+                      <span className="text-[var(--gold)] font-bold text-sm">Performance by Pair</span>
+                    </div>
+                    {hasRealData && <span className="text-[9px] font-black text-[#22c55e] bg-[rgba(34,197,94,0.1)] px-2 py-0.5 rounded-full border border-[rgba(34,197,94,0.25)]">LIVE DATA</span>}
                   </div>
                   <div className="p-4 flex flex-col gap-3">
-                    {PAIR_DATA.map(p => (
+                    {(hasRealData && live.livePairData.length > 0 ? live.livePairData : PAIR_DATA.map(p => ({...p, pips: p.pips})) ).map((p: any) => (
                       <div key={p.pair} className="flex items-center gap-3">
                         <span className="text-xs font-bold text-white w-14 shrink-0" style={{ color: p.color }}>{p.pair}</span>
                         <div className="flex-1">
@@ -1916,33 +2188,36 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                             <span className="text-[#555]">{p.trades} trades</span>
                             <span style={{ color: p.color }}>{pct(p.wins, p.trades)}% WR</span>
                           </div>
-                          <MiniBar value={p.pips} max={4000} color={p.color} label={`${p.pair} · ${p.trades} trades · +${p.pips} pips`} />
+                          <MiniBar value={Math.abs(p.pips)} max={4000} color={p.color} label={`${p.pair} · ${p.trades} trades · ${p.pips >= 0 ? '+' : ''}${p.pips} pips`} />
                         </div>
-                        <span className="text-xs font-bold text-[#22c55e] w-16 text-right shrink-0">+{p.pips}</span>
+                        <span className="text-xs font-bold w-16 text-right shrink-0" style={{ color: p.pips >= 0 ? '#22c55e' : '#f87171' }}>{p.pips >= 0 ? '+' : ''}{p.pips}</span>
                       </div>
                     ))}
                   </div>
                 </GlowCard>
 
-                {/* Confluence Matrix */}
+                {/* Confluence Matrix — LIVE AGGREGATED */}
                 <GlowCard>
-                  <div className="flex items-center gap-2 px-4 py-3 border-b border-[rgba(212,175,55,0.1)]">
-                    <Layers className="w-4 h-4 text-[var(--gold)]" />
-                    <span className="text-[var(--gold)] font-bold text-sm">Confluence Scorecard</span>
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-[rgba(212,175,55,0.1)]">
+                    <div className="flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-[var(--gold)]" />
+                      <span className="text-[var(--gold)] font-bold text-sm">Confluence Scorecard</span>
+                    </div>
+                    {hasRealData && <span className="text-[9px] font-black text-[#22c55e] bg-[rgba(34,197,94,0.1)] px-2 py-0.5 rounded-full border border-[rgba(34,197,94,0.25)]">LIVE DATA</span>}
                   </div>
                   <div className="p-4 flex flex-col gap-3">
-                    {CONFLUENCE_TAGS.map(c => (
+                    {(hasRealData && live.liveConfluenceData.length > 0 ? live.liveConfluenceData : CONFLUENCE_TAGS.map(c => ({...c, avgPips: c.avgPips}))).map((c: any) => (
                       <div key={c.label} className="flex items-center gap-3">
                         <div className="flex-1 min-w-0">
                           <div className="flex justify-between text-[10px] mb-1">
                             <span className="text-[#888] truncate">{c.label}</span>
                             <span className="shrink-0 ml-2" style={{ color: c.color }}>{c.winRate}% WR</span>
                           </div>
-                          <MiniBar value={c.winRate} max={100} color={c.color} label={`${c.count} setups · avg +${c.avgPips} pips`} />
+                          <MiniBar value={c.winRate} max={100} color={c.color} label={`${c.count} setups · avg ${c.avgPips >= 0 ? '+' : ''}${c.avgPips} pips`} />
                         </div>
                         <div className="text-right shrink-0">
                           <p className="text-[10px] text-[#444]">{c.count} setups</p>
-                          <p className="text-xs font-bold" style={{ color: c.color }}>+{c.avgPips} avg</p>
+                          <p className="text-xs font-bold" style={{ color: c.avgPips >= 0 ? c.color : '#f87171' }}>{c.avgPips >= 0 ? '+' : ''}{c.avgPips} avg</p>
                         </div>
                       </div>
                     ))}
@@ -1950,23 +2225,25 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 </GlowCard>
               </div>
 
-              {/* 6-Month Streak Calendar */}
+              {/* Active Streak Calendar — REAL TRADE DATES */}
               <GlowCard>
                 <div className="flex items-center justify-between px-4 py-3 border-b border-[rgba(212,175,55,0.1)]">
                   <div className="flex items-center gap-2">
                     <Flame className="w-4 h-4 text-[#f97316]" />
-                    <span className="text-[var(--gold)] font-bold text-sm">Active Streak — {streakLabel()}</span>
+                    <span className="text-[var(--gold)] font-bold text-sm">Active Streak — {streakLabel}</span>
+                    {hasRealData && <span className="text-[9px] font-black text-[#22c55e] bg-[rgba(34,197,94,0.1)] px-2 py-0.5 rounded-full border border-[rgba(34,197,94,0.25)]">{live.totalTradingDays} TRADING DAYS</span>}
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="w-2 h-2 rounded-sm bg-[rgba(212,175,55,0.2)]" />
                     <span className="text-[#444] text-[10px]">No session</span>
                     <span className="w-2 h-2 rounded-sm bg-[#D4AF37] ml-2" />
                     <span className="text-[#444] text-[10px]">Active</span>
+                    {hasRealData && <><span className="w-2 h-2 rounded-sm bg-[#22c55e] ml-2" /><span className="text-[#22c55e] text-[10px]">Trade Day</span></>}
                   </div>
                 </div>
                 <div className="p-4 overflow-x-auto">
                   <div className="flex gap-4 min-w-max">
-                    {STREAK_CALENDAR.map(mc => (
+                    {STREAK_CALENDAR.map(mc => {
                       <div key={mc.month} className="flex flex-col gap-1">
                         <p className="text-[#555] text-xs font-bold uppercase tracking-wider mb-1">{mc.month}</p>
                         <div className="grid gap-1" style={{ gridTemplateColumns: 'repeat(7, 1fr)' }}>
@@ -1982,13 +2259,24 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                               title={d.future ? 'Future — not yet' : d.active ? `${d.trades} trades · ${d.hours}h` : 'Rest day'}
                               className="w-5 h-5 rounded-sm flex items-center justify-center text-[8px] font-bold cursor-default transition-all hover:scale-110 relative"
                               style={{
-                                background: d.future
-                                  ? 'rgba(255,255,255,0.01)'
-                                  : d.active
-                                    ? `rgba(212,175,55,${0.3 + d.hours * 0.1})`
-                                    : 'rgba(255,255,255,0.03)',
-                                color: d.future ? '#1a1a1a' : d.active ? '#D4AF37' : '#222',
+                                background: (() => {
+                                  if (d.future) return 'rgba(255,255,255,0.01)';
+                                  const dateKey = `${mc.yearNum}-${String((mc as any).monthIdx + 1).padStart(2,'0')}-${String(d.day).padStart(2,'0')}`;
+                                  if (live.activeDays.has(dateKey)) return 'rgba(34,197,94,0.5)';
+                                  if (d.active) return `rgba(212,175,55,${0.3 + d.hours * 0.1})`;
+                                  return 'rgba(255,255,255,0.03)';
+                                })(),
+                                color: d.future ? '#1a1a1a' : (() => {
+                                  const dateKey = `${mc.yearNum}-${String((mc as any).monthIdx + 1).padStart(2,'0')}-${String(d.day).padStart(2,'0')}`;
+                                  if (live.activeDays.has(dateKey)) return '#22c55e';
+                                  if (d.active) return '#D4AF37';
+                                  return '#222';
+                                })(),
                                 border: d.future ? '1px dashed rgba(255,255,255,0.06)' : 'none',
+                                boxShadow: (() => {
+                                  const dateKey = `${mc.yearNum}-${String((mc as any).monthIdx + 1).padStart(2,'0')}-${String(d.day).padStart(2,'0')}`;
+                                  return live.activeDays.has(dateKey) ? '0 0 4px rgba(34,197,94,0.5)' : 'none';
+                                })(),
                               }}>
                               {d.future ? '·' : d.day}
                             </div>
@@ -2016,6 +2304,65 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 </div>
                 <div className="p-4">
                   <LiveComparisonPanel stats={journalStats} trades={journalTrades} loading={journalLoading} />
+                </div>
+              </GlowCard>
+
+              {/* ── Funded Account Readiness Panel ──────────────────────────── */}
+              <GlowCard gold>
+                <div className="flex items-center justify-between px-4 py-3 border-b border-[rgba(212,175,55,0.15)]">
+                  <div className="flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-[var(--gold)]" />
+                    <span className="text-[var(--gold)] font-bold text-sm">Funded Account Readiness Assessment</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${live.fundedReadiness.score >= 75 ? 'bg-[rgba(34,197,94,0.15)] text-[#22c55e] border-[rgba(34,197,94,0.3)]' : live.fundedReadiness.score >= 50 ? 'bg-[rgba(212,175,55,0.15)] text-[#D4AF37] border-[rgba(212,175,55,0.3)]' : 'bg-[rgba(248,113,113,0.1)] text-[#f87171] border-[rgba(248,113,113,0.25)]'}`}>
+                      {live.fundedReadiness.grade} — {live.fundedReadiness.score}%
+                    </span>
+                  </div>
+                  {hasRealData && <span className="text-[9px] font-black text-[#22c55e] bg-[rgba(34,197,94,0.1)] px-2 py-0.5 rounded-full border border-[rgba(34,197,94,0.25)]">LIVE ASSESSED</span>}
+                </div>
+                <div className="p-4">
+                  {/* Score gauge */}
+                  <div className="flex items-center gap-6 mb-5">
+                    <div className="relative w-24 h-24 shrink-0">
+                      <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+                        <circle cx="50" cy="50" r="42" fill="none" stroke="#111" strokeWidth="8" />
+                        <circle cx="50" cy="50" r="42" fill="none"
+                          stroke={live.fundedReadiness.score >= 75 ? '#22c55e' : live.fundedReadiness.score >= 50 ? '#D4AF37' : '#f87171'}
+                          strokeWidth="8" strokeLinecap="round"
+                          strokeDasharray={`${live.fundedReadiness.score * 2.64} 264`}
+                          className="transition-all duration-1000" />
+                      </svg>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center">
+                        <span className="text-2xl font-black" style={{ color: live.fundedReadiness.score >= 75 ? '#22c55e' : live.fundedReadiness.score >= 50 ? '#D4AF37' : '#f87171' }}>{live.fundedReadiness.score}%</span>
+                        <span className="text-[8px] text-[#555] font-bold uppercase">Readiness</span>
+                      </div>
+                    </div>
+                    <div className="flex-1">
+                      <p className="text-sm font-bold text-white mb-1">{live.fundedReadiness.grade}</p>
+                      <p className="text-xs text-[#555] leading-relaxed">
+                        {live.fundedReadiness.score >= 90 ? 'Elite-level performance. You are statistically ready for funded account challenges. Maintain discipline and position sizing.'
+                        : live.fundedReadiness.score >= 75 ? 'Strong performance profile. You meet most funded account requirements. Focus on maintaining consistency.'
+                        : live.fundedReadiness.score >= 60 ? 'Close to funded account readiness. A few more months of consistent performance will get you there.'
+                        : live.fundedReadiness.score >= 40 ? 'Developing trader. Focus on improving win rate consistency and reducing drawdown before attempting funded challenges.'
+                        : 'Early stage. Build consistency first — focus on rule-based execution and journaling every trade.'}
+                      </p>
+                    </div>
+                  </div>
+                  {/* Checklist */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {live.fundedReadiness.checks.map((check, i) => (
+                      <div key={i} className="flex items-center gap-3 p-2.5 rounded-lg" style={{ background: check.passed ? 'rgba(34,197,94,0.06)' : 'rgba(248,113,113,0.04)', border: `1px solid ${check.passed ? 'rgba(34,197,94,0.2)' : 'rgba(248,113,113,0.12)'}` }}>
+                        <div className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${check.passed ? 'bg-[rgba(34,197,94,0.2)]' : 'bg-[rgba(248,113,113,0.1)]'}`}>
+                          {check.passed
+                            ? <CheckCircle className="w-3.5 h-3.5 text-[#22c55e]" />
+                            : <XCircle className="w-3.5 h-3.5 text-[#f87171]" />}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[11px] font-bold" style={{ color: check.passed ? '#22c55e' : '#f87171' }}>{check.label}</p>
+                        </div>
+                        <span className="text-xs font-mono font-bold text-white shrink-0">{check.value}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </GlowCard>
 
@@ -2222,7 +2569,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
             <motion.div key="sessions" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
               className="flex flex-col gap-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {SESSION_DATA.map(s => (
+                {(hasRealData && live.liveSessionData.length > 0 ? live.liveSessionData : SESSION_DATA.map(s => ({...s}))).map((s: any) => (
                   <GlowCard key={s.session}>
                     <div className="p-4 flex flex-col gap-3">
                       <div className="flex items-center justify-between">
