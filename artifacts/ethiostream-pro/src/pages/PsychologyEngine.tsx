@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import {
   Brain, Heart, TrendingUp, TrendingDown, Zap, Target, Activity,
   AlertTriangle, CheckCircle, RefreshCcw, ArrowRight,
-  Flame, Sparkles, BarChart2, Eye, Shield, Award, Star
+  Flame, Sparkles, BarChart2, Eye, Shield, Award, Star, Minus
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Line, CartesianGrid, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Cell, PieChart, Pie } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';

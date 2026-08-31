@@ -5,7 +5,7 @@ import {
   BarChart2, Activity, ArrowUpRight, ArrowDownRight, Globe, RefreshCcw,
   Brain, Eye, ChevronDown, ChevronRight, Shield, Flame
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Line, CartesianGrid, AreaChart, Area, Cell, ReferenceLine } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, AreaChart, Area, Cell, ReferenceLine } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 /* ─── constants ─── */
@@ -369,14 +369,14 @@ export default function PipOracle() {
             </div>
           ) : (
             <ResponsiveContainer width="100%" height={200}>
-              <RechartsTrend data={accuracyChartData}>
+              <LineChart data={accuracyChartData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1a1a1a" />
                 <XAxis dataKey="name" tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: '#222' }} />
                 <YAxis tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: '#222' }} domain={[0, 100]} />
                 <Tooltip content={<GoldTooltip />} />
                 <Line type="monotone" dataKey="confidence" name="Confidence %" stroke="#D4AF37" strokeWidth={2} dot={{ fill: '#D4AF37', r: 3 }} activeDot={{ r: 5 }} />
                 <Line type="monotone" dataKey="move" name="Avg Move (pips)" stroke="#f97316" strokeWidth={1.5} strokeDasharray="4 2" dot={false} />
-              </RechartsTrend>
+              </LineChart>
             </ResponsiveContainer>
           )}
         </GlowCard>
