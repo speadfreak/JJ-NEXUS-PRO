@@ -3,9 +3,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Wallet, TrendingUp, TrendingDown, RefreshCcw, ArrowUpRight,
   ArrowDownRight, PieChart as PieIcon, BarChart2, Activity, Shield, AlertTriangle,
-  CheckCircle, Globe, Target, Layers, Zap, Eye, Award
+  CheckCircle, XCircle, Globe, Target, Layers, Zap, Eye, Award
 } from 'lucide-react';
-import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, TrendingUp as RechartsTrend, Line, CartesianGrid, AreaChart, Area, Legend } from 'recharts';
+import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, AreaChart, Area, Legend } from 'recharts';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 interface Account {
@@ -336,7 +336,7 @@ export default function PortfolioDashboard() {
           <SectionHeader title="Combined Equity Curve" badge="30-Day Projection" icon={Activity} />
           <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
-              <RechartsTrend data={curveData}>
+              <LineChart data={curveData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(212,175,55,0.06)" />
                 <XAxis dataKey="day" tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: 'rgba(212,175,55,0.1)' }} label={{ value: 'Days', position: 'insideBottomRight', fill: '#444', fontSize: 10 }} />
                 <YAxis tick={{ fill: '#555', fontSize: 10 }} axisLine={{ stroke: 'rgba(212,175,55,0.1)' }} tickFormatter={(v: any) => '$' + (v / 1000).toFixed(0) + 'k'} />
@@ -345,7 +345,7 @@ export default function PortfolioDashboard() {
                 {accounts.map((acc, i) => (
                   <Line key={acc.id} type="monotone" dataKey={acc.name} stroke={COLORS[i % COLORS.length]} strokeWidth={2} dot={false} activeDot={{ r: 4, strokeWidth: 0 }} />
                 ))}
-              </RechartsTrend>
+              </LineChart>
             </ResponsiveContainer>
           </div>
         </GlowCard>

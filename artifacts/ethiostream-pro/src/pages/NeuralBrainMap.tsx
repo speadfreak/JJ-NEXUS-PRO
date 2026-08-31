@@ -1,18 +1,19 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useLocation, useNavigate } from 'wouter';
+import { useRouter } from 'wouter';
 import {
   Brain, Activity, Zap, TrendingUp, Calendar, Target, Crosshair, Layers,
   Radio, Globe, BarChart2, Shield, Cpu, Eye, BookOpen, Award, Flame,
   ArrowRight, ChevronLeft, Search, Sparkles, Network, FileText,
-  Timer, Heart, Map, Star, ChevronRight
+  Timer, Heart, Map, Star, ChevronRight, RefreshCcw
 } from 'lucide-react';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
 
 const ICON_MAP: Record<string, any> = {
   Brain, Activity, Zap, TrendingUp, Calendar, Target, Crosshair, Layers,
   Radio, Globe, BarChart2, Shield, Cpu, Eye, BookOpen, Award, Flame,
-  Sparkles, Network, FileText, Cpu, TrendingUp, Timer, Heart, Map, Shield, Activity,
+  Sparkles, Network, FileText, Timer, Heart, Map, Star, ArrowRight,
+  ChevronLeft, ChevronRight, Search, RefreshCcw,
 };
 
 const GROUP_COLORS: Record<string, string> = {
@@ -125,7 +126,7 @@ const AI_SUGGESTIONS = [
 ];
 
 export default function NeuralBrainMap() {
-  const navigate = useNavigate();
+  const { navigate } = useRouter();
   const svgRef = useRef<SVGSVGElement>(null);
   const animFrameRef = useRef<number>(0);
   const particleRef = useRef<number>(0);
