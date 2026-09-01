@@ -1845,7 +1845,7 @@ export default function Backtest() {
   const totalMonths = live.totalMonths > 0 ? live.totalMonths : nowMonthCount();
   const totalHours = live.totalHours > 0 ? live.totalHours : (sessionHours > 0 ? sessionHours : MONTHLY_DATA.reduce((s, m) => s + m.hours, 0));
   const streakMonths = live.activeStreakMonths > 0 ? live.activeStreakMonths : computeStreakMonths();
-  const streakLabel = live.totalMonths > 0 ? live.streakLabel : streakLabel();
+  const streakLabelText = live.totalMonths > 0 ? live.streakLabel : streakLabel();
   const hasRealData = journalTrades.length > 0;
   // Real consecutive streaks from computeMetrics
   const realConsecWins = metrics.consecutiveWins;
@@ -1999,7 +1999,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 style={{ background: 'rgba(249,115,22,0.1)', border: '1px solid rgba(249,115,22,0.3)' }}>
                 <Flame className="w-4 h-4 text-[#f97316]" />
                 <span className="text-white text-xs font-bold">{streakMonths}-Month Active Streak</span>
-                <span className="text-[#f97316] text-[9px] font-black tracking-widest">{streakLabel} {hasRealData ? '🔥' : ''}</span>
+                <span className="text-[#f97316] text-[9px] font-black tracking-widest">{streakLabelText} {hasRealData ? '🔥' : ''}</span>
               </div>
               <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl"
                 style={{ background: 'rgba(139,92,246,0.1)', border: '1px solid rgba(139,92,246,0.25)' }}>
@@ -2230,7 +2230,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 <div className="flex items-center justify-between px-4 py-3 border-b border-[rgba(212,175,55,0.1)]">
                   <div className="flex items-center gap-2">
                     <Flame className="w-4 h-4 text-[#f97316]" />
-                    <span className="text-[var(--gold)] font-bold text-sm">Active Streak — {streakLabel}</span>
+                    <span className="text-[var(--gold)] font-bold text-sm">Active Streak — {streakLabelText}</span>
                     {hasRealData && <span className="text-[9px] font-black text-[#22c55e] bg-[rgba(34,197,94,0.1)] px-2 py-0.5 rounded-full border border-[rgba(34,197,94,0.25)]">{live.totalTradingDays} TRADING DAYS</span>}
                   </div>
                   <div className="flex items-center gap-2">
