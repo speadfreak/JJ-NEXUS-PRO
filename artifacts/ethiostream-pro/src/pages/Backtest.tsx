@@ -1840,12 +1840,26 @@ export default function Backtest() {
   const live = useMemo(() => computeLiveAggregate(journalTrades), [journalTrades]);
   const { totalHours: sessionHours } = useSessionHours();
 
-  // Use real data when available, fall back to baseline
-  const profitableMonths = live.totalMonths > 0 ? live.profitableMonths : MONTHLY_DATA.filter(m => m.pips > 0).length;
-  const totalMonths = live.totalMonths > 0 ? live.totalMonths : nowMonthCount();
-  const totalHours = live.totalHours > 0 ? live.totalHours : (sessionHours > 0 ? sessionHours : MONTHLY_DATA.reduce((s, m) => s + m.hours, 0));
-  const streakMonths = live.activeStreakMonths > 0 ? live.activeStreakMonths : computeStreakMonths();
-  const streakLabelText = live.totalMonths > 0 ? live.streakLabel : streakLabel();
+  // ── BASELINE (19-month verified backtest) + LIVE journal merge ─────
+  // Baseline from verified backtest Jan 2025 → Jul 2026
+  const BASELINE_MONTHS = MONTHLY_DATA.length; // 19
+  const BASELINE_HOURS = MONTHLY_DATA.reduce((s, m) => s + m.hours, 0); // 1,279
+  const BASELINE_PROFITABLE = MONTHLY_DATA.filter(m => m.pips > 0).length; // 16
+  const BASELINE_STREAK = computeStreakMonths(); // 7+ (Aug '25 → now)
+
+  // Count how many NEW months beyond the baseline the live journal covers
+  const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const baselineLastKey = `${MONTHLY_DATA[MONTHLY_DATA.length - 1].year}-${MN.indexOf(MONTHLY_DATA[MONTHLY_DATA.length - 1].month)}`;
+  const extraLiveMonths = live.liveMonthlyData.filter(m => `${m.year}-${MN.indexOf(m.month)}` > baselineLastKey);
+  const extraMonthsCount = extraLiveMonths.length;
+  const extraProfitable = extraLiveMonths.filter(m => m.pips > 0).length;
+
+  // Merged stats: baseline + new live months ( Aug 2026 onward)
+  const totalMonths = BASELINE_MONTHS + extraMonthsCount;
+  const profitableMonths = BASELINE_PROFITABLE + extraProfitable;
+  const totalHours = BASELINE_HOURS + (live.totalHours > 0 ? live.totalHours : sessionHours);
+  const streakMonths = computeStreakMonths(); // Always uses the baseline streak calc (Aug '25 → now)
+  const streakLabelText = streakLabel();
   const hasRealData = journalTrades.length > 0;
   // Real consecutive streaks from computeMetrics
   const realConsecWins = metrics.consecutiveWins;
@@ -2104,14 +2118,53 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                           <p className="text-[10px] font-bold" style={{ color: '#D4AF37' }}>{pct(m.wins, m.trades)}% WR</p>
                         </div>
                       ))}
-                      {/* ── Current month IN PROGRESS card ── */}
+                      {/* ── Live journal months BEYOND the baseline (Aug 2026+) ── */}
+                      {live.liveMonthlyData
+                        .filter(lm => `${lm.year}-${MN.indexOf(lm.month)}` > baselineLastKey)
+                        .map(lm => {
+                          const isCurrentMonth = lm.month === MN[new Date().getMonth()] && lm.year === new Date().getFullYear();
+                          return (
+                            <div key={`live-${lm.month}-${lm.year}`} className="flex flex-col gap-1.5 p-3 rounded-xl border relative overflow-hidden"
+                              style={{
+                                borderColor: lm.pips < 0 ? 'rgba(248,113,113,0.35)' : 'rgba(34,197,94,0.25)',
+                                background: lm.pips < 0 ? 'rgba(248,113,113,0.07)' : `rgba(34,197,94,${0.04 + Math.min(Math.abs(lm.pips) / 1100, 0.8) * 0.1})`,
+                              }}>
+                              {isCurrentMonth && (
+                                <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#f97316] animate-pulse" />
+                                  <span className="text-[8px] font-black text-[#f97316] tracking-widest">LIVE</span>
+                                </div>
+                              )}
+                              <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: lm.pips < 0 ? '#f87171' : isCurrentMonth ? '#f97316' : '#888' }}>
+                                {lm.month} <span className="opacity-40">'{String(lm.year).slice(2)}</span>
+                              </p>
+                              <p className="font-bold text-sm" style={{ color: lm.pips < 0 ? '#f87171' : '#22c55e' }}>{lm.pips > 0 ? '+' : ''}{lm.pips}</p>
+                              <p className="text-[#444] text-[9px]">pips</p>
+                              <MiniBar value={Math.abs(lm.pips)} max={1100} color={lm.pips < 0 ? '#f87171' : '#22c55e'} label={`${lm.month} ${lm.year} · ${lm.trades}T · ${lm.wins}W/${lm.losses}L`} />
+                              <p className="text-[#444] text-[9px]">{lm.trades} trades</p>
+                              <p className="text-[10px] font-bold" style={{ color: '#D4AF37' }}>{pct(lm.wins, lm.trades)}% WR</p>
+                              {isCurrentMonth && (
+                                <>
+                                  <p className="text-[#555] text-[9px]">Day {new Date().getDate()}/{new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate()}</p>
+                                  <div className="w-full h-1.5 rounded-full bg-[rgba(255,255,255,0.04)] overflow-hidden">
+                                    <div className="h-full rounded-full bg-[#f97316] transition-all" style={{ width: `${Math.round((new Date().getDate() / new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate()) * 100)}%` }} />
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      {/* ── Current month card only if NO live data yet ── */}
                       {(() => {
                         const now = new Date();
+                        const curKey = `${now.getFullYear()}-${now.getMonth()}`;
+                        const hasLiveData = live.liveMonthlyData.some(lm => `${lm.year}-${MN.indexOf(lm.month)}` === curKey);
+                        if (hasLiveData) return null;
                         const curName = MN[now.getMonth()];
                         const curYear = now.getFullYear();
                         const day = now.getDate();
                         const daysInMonth = new Date(curYear, now.getMonth() + 1, 0).getDate();
-                        const pct = Math.round((day / daysInMonth) * 100);
+                        const pctMonth = Math.round((day / daysInMonth) * 100);
                         return (
                           <div className="flex flex-col gap-1.5 p-3 rounded-xl border relative overflow-hidden"
                             style={{ borderColor: 'rgba(249,115,22,0.5)', background: 'rgba(249,115,22,0.07)' }}>
@@ -2125,9 +2178,9 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                             <p className="font-bold text-sm text-[#f97316]">In Progress</p>
                             <p className="text-[#555] text-[9px]">Day {day}/{daysInMonth}</p>
                             <div className="w-full h-1.5 rounded-full bg-[rgba(255,255,255,0.04)] overflow-hidden">
-                              <div className="h-full rounded-full bg-[#f97316] transition-all" style={{ width: `${pct}%` }} />
+                              <div className="h-full rounded-full bg-[#f97316] transition-all" style={{ width: `${pctMonth}%` }} />
                             </div>
-                            <p className="text-[#555] text-[9px]">{pct}% complete</p>
+                            <p className="text-[#555] text-[9px]">{pctMonth}% complete</p>
                             <p className="text-[10px] font-bold text-[#f97316]">Tracking live</p>
                           </div>
                         );
