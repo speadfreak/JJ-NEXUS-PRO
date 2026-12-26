@@ -81,6 +81,12 @@ After it completes, click **Run** (or restart the workflows from the workflow pa
 - Background music uses HTML audio with Web Audio API fallback (ambient oscillators if CDN fails)
 - XAUUSD base price: $4720 (May 2026 gold price — AI uses web_search to fetch current price)
 
+## Exness integration
+
+Read-only Exness Trading API sync into Journal + Backtester (real trades/pips/profit).
+Setup, env vars (`EXNESS_*`, `NEXUS_ADMIN_TOKEN`) and security model: `docs/EXNESS.md`.
+Private key is server-only; `/api/exness/*` fails closed without the admin token.
+
 ## Product
 
 - 📡 **Streaming Studio** — Real WebRTC camera/screen share, local .webm recording, professional overlays

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useRouter } from 'wouter';
+import { useLocation } from 'wouter';
 import {
   Brain, Activity, Zap, TrendingUp, Calendar, Target, Crosshair, Layers,
   Radio, Globe, BarChart2, Shield, Cpu, Eye, BookOpen, Award, Flame,
@@ -126,7 +126,7 @@ const AI_SUGGESTIONS = [
 ];
 
 export default function NeuralBrainMap() {
-  const { navigate } = useRouter();
+  const [, navigate] = useLocation();
   const svgRef = useRef<SVGSVGElement>(null);
   const animFrameRef = useRef<number>(0);
   const particleRef = useRef<number>(0);

@@ -15,7 +15,8 @@
     "codespace:configure": "bash .devcontainer/configure.sh",
     "codespace:stream": "bash .devcontainer/stable-stream.sh",
     "codespace:dashboard": "bash .devcontainer/dashboard.sh",
-    "codespace:stop": "bash .devcontainer/stop.sh"
+    "codespace:stop": "bash .devcontainer/stop.sh",
+    "test:exness": "npx -y tsx --test artifacts/api-server/src/lib/exness.test.ts"
   },
   "private": true,
   "devDependencies": {

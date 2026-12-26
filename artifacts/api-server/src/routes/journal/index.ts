@@ -21,9 +21,12 @@ function getClient(): Anthropic | null {
   return null;
 }
 
-router.get("/trades", async (_req, res) => {
+router.get("/trades", async (req, res) => {
   try {
-    const all = await db.select().from(trades).orderBy(trades.createdAt);
+    const source = typeof req.query.source === "string" ? req.query.source : null;
+    const all = source
+      ? await db.select().from(trades).where(eq(trades.source, source)).orderBy(trades.createdAt)
+      : await db.select().from(trades).orderBy(trades.createdAt);
     res.json(all);
   } catch (err: any) {
     // Keep dashboard consumers usable while a fresh Replit import is waiting
@@ -54,6 +57,13 @@ router.get("/entries", async (_req, res) => {
       date: t.createdAt.toISOString(),
       grade: (t as any).grade ?? null,
       session: (t as any).session ?? null,
+      source: t.source ?? "manual",
+      profit: t.profit != null ? Number(t.profit) : null,
+      commission: t.commission != null ? Number(t.commission) : null,
+      swap: t.swap != null ? Number(t.swap) : null,
+      currency: t.currency ?? null,
+      openedAt: t.openedAt?.toISOString() ?? null,
+      closedAt: t.closedAt?.toISOString() ?? null,
     }));
     res.json(mapped);
   } catch (err: any) {
@@ -181,6 +191,8 @@ router.post("/repair-pips", async (_req, res) => {
     const all = await db.select().from(trades);
     let updated = 0;
     for (const trade of all) {
+      // Exness trades carry broker-accurate pips — never rewrite them.
+      if (trade.source === "exness") continue;
       if (!trade.result) continue;
       const entry = Number(trade.entryPrice);
       const sl = Number(trade.stopLoss);

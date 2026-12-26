@@ -8,7 +8,7 @@ import {
   Flame, Shield, Send, ChevronDown, ChevronRight, Crosshair, BookMarked, Wrench,
   Scan, Sun, Keyboard, Maximize2, FlaskConical, BarChart2,
   Waves, Radio as Radar, Map, Droplets, Zap, ClipboardList, Bell, PlayCircle, TrendingUp,
-  Trophy, ShieldCheck, Network, Dna, Sparkles, Timer, Wallet, Heart, Layers
+  Trophy, ShieldCheck, Network, Dna, Sparkles, Timer, Wallet, Heart, Layers, PlugZap
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import NotificationCenter, { NotificationToasts } from './notifications/NotificationCenter';
@@ -137,6 +137,7 @@ const NAV_GROUPS: { group: string; emoji: string; badge?: string; items: NavItem
     emoji: '⚙️',
     items: [
       { path: '/settings', label: 'Settings', icon: Settings },
+      { path: '/api-connections', label: 'API Connections', icon: PlugZap, badge: 'NEW' },
     ],
   },
 ];

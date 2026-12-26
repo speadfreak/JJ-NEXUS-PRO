@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'wouter';
 import ReactMarkdown from 'react-markdown';
 import * as XLSX from 'xlsx';
+import ExnessSyncPanel, { exnessFetch } from '../components/ExnessSyncPanel';
 import { computeMetrics, recalcTradePips, parseExcelTrades, type Trade as MetricTrade } from '../utils/computeMetrics';
 import {
   BarChart2, Play, RefreshCcw, Target, AlertTriangle, ChevronDown, Zap,
@@ -938,10 +939,10 @@ function computeLiveAggregate(journalTrades: any[]): LiveAggregate {
   const totalTradingDays = activeDays.size;
 
   // Monthly aggregation
-  const monthMap = new Map<string, { month: string; year: number; trades: number; wins: number; losses: number; be: number; pips: number }>();
+  const monthMap = new Map<string, { month: string; year: number; trades: number; wins: number; losses: number; be: number; pips: number; cumPips: number }>();
   for (const t of parsed) {
     const key = `${t.year}-${MN.indexOf(t.month)}`;
-    const m = monthMap.get(key) || { month: t.month, year: t.year, trades: 0, wins: 0, losses: 0, be: 0, pips: 0 };
+    const m = monthMap.get(key) || { month: t.month, year: t.year, trades: 0, wins: 0, losses: 0, be: 0, pips: 0, cumPips: 0 };
     m.trades++;
     if (t.outcome === 'WIN') m.wins++;
     else if (t.outcome === 'LOSS') m.losses++;
@@ -955,7 +956,7 @@ function computeLiveAggregate(journalTrades: any[]): LiveAggregate {
   });
   // Add cumulative pips
   let cumPips = 0;
-  for (const m of liveMonthlyData) { cumPips += m.pips; (m as any).cumPips = cumPips; }
+  for (const m of liveMonthlyData) { cumPips += m.pips; m.cumPips = cumPips; }
 
   const profitableMonths = liveMonthlyData.filter(m => m.pips > 0).length;
   const totalMonths = liveMonthlyData.length;
@@ -1743,6 +1744,90 @@ function PDFLibrary() {
   );
 }
 
+
+// ─── REAL EXNESS DATA metrics (broker-imported trades only) ─────────────────
+function RealExnessMetrics({ refreshKey }: { refreshKey: number }) {
+  const [trades, setTrades] = useState<any[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    exnessFetch('/api/exness/trades')
+      .then((rows) => { if (active) { setTrades(Array.isArray(rows) ? rows : []); setError(null); } })
+      .catch((err: any) => { if (active) setError(err?.status === 401 ? 'Unlock with your Nexus admin token above to load real Exness trades.' : (err?.message || 'Failed to load Exness trades')); });
+    return () => { active = false; };
+  }, [refreshKey]);
+
+  const closed = [...trades]
+    .filter((t) => t.status === 'closed')
+    .sort((a, b) => new Date(a.closedAt || a.openedAt || 0).getTime() - new Date(b.closedAt || b.openedAt || 0).getTime());
+  const wins = closed.filter((t) => t.result === 'win');
+  const losses = closed.filter((t) => t.result === 'loss');
+  const netPips = closed.reduce((sum, t) => sum + (Number(t.pips) || 0), 0);
+  const netProfit = closed.reduce((sum, t) => sum + (Number(t.profit) || 0), 0);
+  const grossWinPips = wins.reduce((sum, t) => sum + Math.max(0, Number(t.pips) || 0), 0);
+  const grossLossPips = Math.abs(losses.reduce((sum, t) => sum + Math.min(0, Number(t.pips) || 0), 0));
+  const profitFactor = grossLossPips > 0 ? grossWinPips / grossLossPips : grossWinPips > 0 ? 99.99 : 0;
+  const winRate = closed.length ? (wins.length / closed.length) * 100 : 0;
+  const expectancy = closed.length ? netPips / closed.length : 0;
+  let cum = 0, peak = 0, maxDD = 0;
+  const equity: number[] = [];
+  for (const t of closed) {
+    cum += Number(t.pips) || 0;
+    equity.push(cum);
+    if (cum > peak) peak = cum;
+    if (peak - cum > maxDD) maxDD = peak - cum;
+  }
+  const maxAbs = Math.max(1, ...equity.map((v) => Math.abs(v)));
+  const currency = closed.find((t) => t.currency)?.currency || '';
+  const stats: Array<[string, string, string]> = [
+    ['Real trades', String(closed.length), '#fff'],
+    ['Win rate', `${winRate.toFixed(1)}%`, winRate >= 50 ? '#22c55e' : '#f87171'],
+    ['Net pips', `${netPips >= 0 ? '+' : ''}${netPips.toFixed(1)}`, netPips >= 0 ? '#22c55e' : '#f87171'],
+    ['Net profit', `${netProfit >= 0 ? '+' : ''}${netProfit.toFixed(2)} ${currency}`, netProfit >= 0 ? '#22c55e' : '#f87171'],
+    ['Profit factor', profitFactor.toFixed(2), '#D4AF37'],
+    ['Expectancy', `${expectancy.toFixed(1)} pips/trade`, '#D4AF37'],
+    ['Max drawdown', `${maxDD.toFixed(1)} pips`, '#f97316'],
+    ['Open now', String(trades.filter((t) => t.status === 'open').length), '#60a5fa'],
+  ];
+  return (
+    <div className="rounded-2xl p-4 space-y-3" style={{ border: '1px solid rgba(34,197,94,0.35)', background: 'linear-gradient(135deg, rgba(34,197,94,0.07), rgba(0,0,0,0.55))' }}>
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest uppercase" style={{ color: '#000', background: '#22c55e' }}>
+          ● Real Exness Data
+        </span>
+        <span className="text-[11px] text-gray-500 font-bold">
+          Broker-imported closed trades only — simulated baseline excluded. Pips use app convention (XAU $0.10 = 1 pip).
+        </span>
+      </div>
+      {error ? (
+        <p className="text-xs text-gray-400">{error}</p>
+      ) : closed.length === 0 ? (
+        <p className="text-xs text-gray-400">No closed Exness trades imported yet. Connect the account above and sync — real metrics will appear here, never simulated filler.</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {stats.map(([label, value, color]) => (
+              <div key={label} className="rounded-xl px-3 py-2" style={{ background: 'rgba(0,0,0,0.45)', border: '1px solid rgba(255,255,255,0.07)' }}>
+                <p className="text-[9px] font-bold uppercase tracking-widest text-gray-600">{label}</p>
+                <p className="text-base font-mono font-black" style={{ color }}>{value}</p>
+              </div>
+            ))}
+          </div>
+          <div>
+            <p className="text-[9px] font-bold uppercase tracking-widest text-gray-600 mb-1">Equity by trade (cumulative pips)</p>
+            <div className="flex items-end gap-[2px] h-16 overflow-hidden">
+              {equity.slice(-120).map((v, i) => (
+                <div key={i} title={`${v.toFixed(1)} pips`} className="flex-1 min-w-[2px] rounded-t"
+                  style={{ height: `${Math.max(4, (Math.abs(v) / maxAbs) * 100)}%`, background: v >= 0 ? 'rgba(34,197,94,0.75)' : 'rgba(239,68,68,0.75)' }} />
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 const TABS = ['Overview', 'Replay Mode', 'Trade Log', 'Sessions', 'Strategy Library'] as const;
 type Tab = typeof TABS[number];
@@ -1754,6 +1839,8 @@ export default function Backtest() {
   const [tradePage, setTradePage] = useState(0);
   const [aiAnalysis, setAiAnalysis] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  const [includeSimulated, setIncludeSimulated] = useState(false);
+  const [exnessRefresh, setExnessRefresh] = useState(0);
   const PAGE_SIZE = 20;
   const { stats: journalStats, trades: journalTrades, loading: journalLoading, lastUpdated } = useJournalStats();
 
@@ -1806,7 +1893,7 @@ export default function Backtest() {
     if (excelInputRef.current) excelInputRef.current.value = '';
   }, [realTrades.length]);
 
-  const combinedTrades = useMemo(() => [...ALL_TRADES, ...realTrades, ...importedTrades], [realTrades, importedTrades]);
+  const combinedTrades = useMemo(() => includeSimulated ? [...ALL_TRADES, ...realTrades, ...importedTrades] : [...realTrades, ...importedTrades], [realTrades, importedTrades, includeSimulated]);
 
   // ── REAL computed metrics from ALL trade data (no hardcoded values) ──────
   const metrics = useMemo(() => computeMetrics(combinedTrades as MetricTrade[]), [combinedTrades]);
@@ -1840,8 +1927,8 @@ export default function Backtest() {
   const live = useMemo(() => computeLiveAggregate(journalTrades), [journalTrades]);
   const { totalHours: sessionHours } = useSessionHours();
 
-  // ── BASELINE (19-month verified backtest) + LIVE journal merge ─────
-  // Baseline from verified backtest Jan 2025 → Jul 2026
+  // ── BASELINE (19-month SIMULATED backtest) + LIVE journal merge ─────
+  // Baseline is simulated Jan 2025 → Jul 2026 — not verified live results
   const BASELINE_MONTHS = MONTHLY_DATA.length; // 19
   const BASELINE_HOURS = MONTHLY_DATA.reduce((s, m) => s + m.hours, 0); // 1,279
   const BASELINE_PROFITABLE = MONTHLY_DATA.filter(m => m.pips > 0).length; // 16
@@ -1878,9 +1965,9 @@ export default function Backtest() {
   const streamAI = async () => {
     setIsStreaming(true);
     setAiAnalysis('');
-    const prompt = `You are analyzing the ALCHEMIST X Strategy — a fusion of Volume Profile + ICT IFVG + Malaysian SNR Confluence concepts. 19-month verified backtest, Jan 2025 – Jul 2026:
+    const prompt = `You are analyzing the ALCHEMIST X Strategy — a fusion of Volume Profile + ICT IFVG + Malaysian SNR Confluence concepts. 19-month SIMULATED baseline (generated, not verified live results), Jan 2025 – Jul 2026:
 
-**VERIFIED RESULTS — JAN 2025 – JUL 2026 (19 MONTHS):**
+**SIMULATED BASELINE RESULTS — JAN 2025 – JUL 2026 (19 MONTHS, NOT VERIFIED):**
 - Total Trades: 457 | Wins: 307 | Losses: 131 | BE: 33
 - Win Rate: 67.2% | Net Pips: +9,560 pips
 - Profit Factor: 2.14 | Sharpe: 1.74 | Sortino: 2.31 | Calmar: 2.84
@@ -1950,6 +2037,20 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
     <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }}
       className="h-full overflow-y-auto custom-scrollbar">
       <div className="max-w-[1700px] mx-auto p-4 flex flex-col gap-5">
+        <ExnessSyncPanel onSynced={() => setExnessRefresh((n) => n + 1)} />
+        <RealExnessMetrics refreshKey={exnessRefresh} />
+        <div className="flex items-center gap-3 flex-wrap rounded-xl px-3 py-2" style={{ border: '1px solid rgba(249,115,22,0.30)', background: 'rgba(249,115,22,0.06)' }}>
+          <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">Simulated baseline</span>
+          <span className="text-[11px] text-gray-400">
+            The 457-trade ALCHEMIST X baseline below is <b className="text-orange-300">simulated</b>, not verified live results.
+            Headline metrics use real journal/Exness trades only unless you opt in.
+          </span>
+          <button onClick={() => setIncludeSimulated((v) => !v)}
+            className="ml-auto px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider"
+            style={includeSimulated ? { background: '#f97316', color: '#000' } : { border: '1px solid rgba(249,115,22,0.5)', color: '#f97316' }}>
+            {includeSimulated ? 'Simulated: included' : 'Include simulated'}
+          </button>
+        </div>
 
         {/* ── HERO BANNER ─────────────────────────────────────────────── */}
         <div className="relative overflow-hidden rounded-2xl border border-[rgba(212,175,55,0.3)] bg-black">
@@ -1966,7 +2067,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
             {/* Badges row */}
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(34,197,94,0.15)] text-[#22c55e] border border-[rgba(34,197,94,0.3)] uppercase">
-                ✓ Verified — {nowMonthCount()}-Month Record
+                ⚠ Simulated Baseline — {nowMonthCount()} Months
               </span>
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(212,175,55,0.15)] text-[#D4AF37] border border-[rgba(212,175,55,0.3)] uppercase">
                 Jan 2025 → {nowLabel()}
@@ -2708,9 +2809,9 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-[rgba(212,175,55,0.1)] text-[#D4AF37] border border-[rgba(212,175,55,0.2)] tracking-widest">JAN 2025 → {nowLabel()}</span>
               </div>
               <p className="text-[#444] text-[10px] leading-relaxed">
-                {nowMonthCount()} consecutive months of documented trade data — Jan 2025 → {nowLabel()}. Every entry, exit, session, confluence tag, and outcome recorded and cross-referenced against live XAUUSD, EURUSD, GBPUSD, NAS100 &amp; GBPJPY price action.
-                Three verified loss months included — this is not cherry-picked or curve-fitted data. Win rate, drawdown depth, and recovery speed are all consistent with a real discretionary execution edge.
-                <span className="text-[#555]"> · Past documented performance reflects disciplined rule-based execution. Results vary with market conditions. Always apply proper position sizing and risk management.</span>
+                {nowMonthCount()} months of SIMULATED baseline data — Jan 2025 → {nowLabel()}. This baseline is generated in code for strategy illustration; it is not verified live trading history.
+                Real performance lives in the REAL EXNESS DATA section above and your journal. Treat simulated win rate/drawdown as illustrative only.
+                <span className="text-[#555]"> · Simulated performance does not reflect real execution. Results vary with market conditions. Always apply proper position sizing and risk management.</span>
               </p>
             </div>
           </div>

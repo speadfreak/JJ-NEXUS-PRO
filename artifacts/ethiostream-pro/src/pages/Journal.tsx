@@ -9,10 +9,11 @@ import {
 import { useLivePrices, formatPriceForSymbol } from '@/utils/priceEngine';
 import { callAlchemistAI } from '@/utils/freeAI';
 import ReactMarkdown from 'react-markdown';
+import ExnessSyncPanel from '@/components/ExnessSyncPanel';
 import { calculateDollarPnl, calculateRiskReward, calculateTradePips, getPipSize, getPipValuePerLot, priceDistanceToPips } from '@/utils/pipCalculation';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
-const FALLBACK_BENCH = { winRate: 67.3, profitFactor: 2.18, netPips: 9560, maxDD: 8.4, sharpe: 1.87, expectancy: 26.96, totalTrades: 457, source: '19mo Alchemist X baseline' };
+const FALLBACK_BENCH = { winRate: 67.3, profitFactor: 2.18, netPips: 9560, maxDD: 8.4, sharpe: 1.87, expectancy: 26.96, totalTrades: 457, source: '19mo SIMULATED baseline' };
 const BENCH = FALLBACK_BENCH;
 const PAIRS = ['XAUUSD','EURUSD','GBPUSD','USDJPY','GBPJPY','AUDUSD','NZDUSD','USDCHF','USDCAD','NAS100','US30','SPX500','BTCUSD','ETHUSD'];
 const STRATEGIES = ['SNRC1','SNRC2','QMC','QMR','QM Failed (Tak Cantik)','DMD Type 1','DMD Type 2','BSD Entry'];
@@ -412,7 +413,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
           <div className="flex flex-col items-center px-3 py-1.5 rounded-xl border shrink-0 relative" style={{ borderColor: 'rgba(212,175,55,0.35)', background: 'rgba(212,175,55,0.06)' }}>
             <span className="text-[9px] font-bold uppercase tracking-widest text-gray-600 mb-0.5">Combined</span>
              <span className="text-xs font-mono font-black" style={{ color: GOLD }}>+{(benchmark.netPips + (stats.netPips || 0)).toLocaleString()}</span>
-            <span className="text-[8px] text-gray-700">Backtest+Live pips</span>
+            <span className="text-[8px] text-gray-700">Simulated+Live pips</span>
           </div>
           {/* Backtest benchmark badge */}
           <div className="flex flex-col items-center px-3 py-1.5 rounded-xl border shrink-0" style={{ borderColor: 'rgba(212,175,55,0.2)', background: 'rgba(0,0,0,0.4)' }}>
@@ -426,6 +427,10 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
             </div>
           )}
         </div>
+      </div>
+
+      <div className="shrink-0 max-h-[46%] overflow-y-auto custom-scrollbar">
+        <ExnessSyncPanel onSynced={fetchData} />
       </div>
 
       {/* ── Tabs ── */}
@@ -778,6 +783,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
                             <span className="text-xs font-bold px-1.5 py-0.5 rounded" style={{ color: entry.direction?.toUpperCase() === 'BUY' ? '#22c55e' : '#ef4444', background: entry.direction?.toUpperCase() === 'BUY' ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)' }}>
                               {(entry.direction || '').toUpperCase()}
                             </span>
+                            {entry.source === 'exness' && <span className="text-[9px] px-1.5 py-0.5 rounded font-black tracking-wider" style={{ color: '#000', background: GOLD }}>EXNESS</span>}
                             {entry.grade && <span className="text-[9px] px-1.5 py-0.5 rounded font-bold" style={{ color: GOLD, background: G10, border: `1px solid ${G20}` }}>{entry.grade}</span>}
                             <span className="text-xs text-gray-600 hidden sm:block">{entry.strategy}</span>
                           </div>
@@ -785,6 +791,11 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
                             <span className="text-sm font-mono font-bold" style={{ color: (entry.pips || 0) > 0 ? '#22c55e' : (entry.pips || 0) < 0 ? '#ef4444' : '#6b7280' }}>
                               {(entry.pips || 0) > 0 ? '+' : ''}{Number(entry.pips || 0).toFixed(1)} pips
                             </span>
+                            {entry.source === 'exness' && entry.profit != null && (
+                              <span className="text-sm font-mono font-black" style={{ color: Number(entry.profit) >= 0 ? '#22c55e' : '#ef4444' }}>
+                                {Number(entry.profit) >= 0 ? '+' : ''}{Number(entry.profit).toFixed(2)} {entry.currency || ''}
+                              </span>
+                            )}
                             {isExpanded ? <ChevronUp className="w-3.5 h-3.5 text-gray-600" /> : <ChevronDown className="w-3.5 h-3.5 text-gray-600" />}
                           </div>
                         </div>
@@ -1019,7 +1030,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
                       <TrendingUp className="w-4 h-4" style={{ color: GOLD }} />
                       <span className="font-black text-sm" style={{ color: GOLD }}>LIVE vs ALCHEMIST X BENCHMARK</span>
                     </div>
-                    <p className="text-gray-600 text-xs">Your real trades measured against 19-month verified backtest results</p>
+                    <p className="text-gray-600 text-xs">Your real trades measured against the 19-month SIMULATED baseline (not verified live results)</p>
                   </div>
                   <button onClick={() => window.location.href = '/backtest'}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-colors"

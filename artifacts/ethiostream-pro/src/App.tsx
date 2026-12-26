@@ -24,6 +24,7 @@ import Watchlist from "@/pages/Watchlist";
 import Journal from "@/pages/Journal";
 import TradeStatistics from "@/pages/TradeStatistics";
 import Settings from "@/pages/Settings";
+import ApiConnections from "@/pages/ApiConnections";
 import EconomicCalendar from "@/pages/EconomicCalendar";
 
 // Elite AI Tools
@@ -118,6 +119,7 @@ function AppInner() {
             <Route path="/statistics"><PageWrapper><TradeStatistics /></PageWrapper></Route>
             <Route path="/calendar"><PageWrapper><EconomicCalendar /></PageWrapper></Route>
             <Route path="/settings"><PageWrapper><Settings /></PageWrapper></Route>
+            <Route path="/api-connections"><PageWrapper><ApiConnections /></PageWrapper></Route>
             {/* Elite AI Tools */}
             <Route path="/chart-tools"><PageWrapper><ChartTools /></PageWrapper></Route>
             <Route path="/ghost-copilot"><PageWrapper><GhostCoPilot /></PageWrapper></Route>

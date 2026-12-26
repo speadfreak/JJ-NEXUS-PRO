@@ -6,8 +6,9 @@ export function GlowCard({ children, className = '', gold = false }: { children:
   );
 }
 
-export function StatBadge({ icon: Icon, label, value, sub, color = '#D4AF37', glow = false }:
-  { icon: any; label: string; value: string; sub?: string; color?: string; glow?: boolean }) {
+export function StatBadge({ icon: Icon, label, value, sub, color = '#D4AF37', glow = false, accent = false }:
+  { icon: any; label: string; value: string | number; sub?: string; color?: string; glow?: boolean; accent?: boolean }) {
+  glow = glow || accent;
   return (
     <div className="relative p-4 rounded-xl border bg-black/60 overflow-hidden"
       style={{ borderColor: glow ? color : 'rgba(212,175,55,0.15)' }}>
@@ -26,11 +27,11 @@ export function StatBadge({ icon: Icon, label, value, sub, color = '#D4AF37', gl
   );
 }
 
-export function SectionHeader({ title, badge, icon: Icon }: { title: string; badge?: string; icon?: any }) {
+export function SectionHeader({ title, badge, subtitle, icon: Icon }: { title: string; badge?: string; subtitle?: string; icon?: any }) {
   return (
     <div className="flex items-center gap-2 mb-4">
       {Icon && <Icon className="w-4 h-4 text-[var(--gold)]" />}
-      <h3 className="text-white font-bold text-sm">{title}</h3>
+      <div><h3 className="text-white font-bold text-sm">{title}</h3>{subtitle && <p className="text-[11px] text-[#666]">{subtitle}</p>}</div>
       {badge && <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-[rgba(212,175,55,0.15)] text-[var(--gold)] border border-[rgba(212,175,55,0.3)] uppercase tracking-widest">{badge}</span>}
     </div>
   );

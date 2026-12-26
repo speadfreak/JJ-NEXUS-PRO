@@ -36,7 +36,7 @@ async function scrapeFFWebsiteActuals(): Promise<Record<string, string>> {
     const datelineRe = /"dateline":(\d{10})/g;
     let dm: RegExpExecArray | null;
     while ((dm = datelineRe.exec(html)) !== null) {
-      const pos = dm.start();
+      const pos = dm.index;
       // Find object start {
       let depth = 0, objStart = pos;
       for (let i = pos; i >= Math.max(0, pos - 2000); i--) {

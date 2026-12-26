@@ -251,9 +251,9 @@ export default function PsychologyEngine() {
   moodLog.forEach((m: any) => { const d = new Date(m.date); if (d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) moodByDay[d.getDate()] = m; });
 
   const handleLogMood = () => {
-    const entry = { date: new Date().toISOString(), mood: MOOD_EMOJIS[newMood - 1], confidence: newMood, notes: newNotes };
+    const entry = { date: new Date().toISOString(), mood: moodInput.mood, confidence: moodInput.confidence, notes: '' };
     const updated = [...moodLog, entry];
-    setMoodLog(updated); saveMoodLog(updated); setNewNotes('');
+    setMoodLog(updated); saveMoodLog(updated);
   };
 
   // ── Best emotion for stats ─────────────────────────────────────────────────

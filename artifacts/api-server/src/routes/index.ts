@@ -8,6 +8,8 @@ import webrtcRouter from "./webrtc/index";
 import streamRouter from "./stream/index";
 import backtestRouter from "./backtest/index";
 import alchemistRouter from "./alchemist/index";
+import exnessRouter from "./exness/index";
+import connectionsRouter from "./connections/index";
 
 const router: IRouter = Router();
 
@@ -20,5 +22,7 @@ router.use("/webrtc", webrtcRouter);
 router.use("/stream", streamRouter);
 router.use("/backtest", backtestRouter);
 router.use("/alchemist", alchemistRouter);
+router.use("/exness", exnessRouter);
+router.use("/connections", connectionsRouter);
 
 export default router;

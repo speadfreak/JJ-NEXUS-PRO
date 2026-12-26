@@ -403,6 +403,24 @@ export default function Settings() {
               {/* ── API & KEYS ───────────────────────────────────────── */}
               {activeSection === 'API & Keys' && (
                 <div className="space-y-4">
+                  {/* API Connections Control Center */}
+                  <a href="/api-connections" className="block rounded-2xl p-5 transition-all hover:border-[rgba(212,175,55,0.55)]" style={{ background: 'linear-gradient(135deg, rgba(212,175,55,0.12), rgba(0,0,0,0.55))', border: '1px solid rgba(212,175,55,0.40)' }}>
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div className="flex items-center gap-3">
+                        <span className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'rgba(212,175,55,0.15)', border: '1px solid rgba(212,175,55,0.40)' }}>
+                          <Key className="w-5 h-5" style={{ color: '#D4AF37' }} />
+                        </span>
+                        <div>
+                          <p className="font-black text-white">API CONNECTIONS CONTROL CENTER</p>
+                          <p className="text-xs text-gray-500 mt-0.5">Manage, edit, save &amp; control every API connection — Exness broker sync (encrypted vault), AI providers, Telegram &amp; more.</p>
+                        </div>
+                      </div>
+                      <span className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider shrink-0" style={{ background: '#D4AF37', color: '#000' }}>
+                        Open control center →
+                      </span>
+                    </div>
+                  </a>
+
                   <div className="rounded-2xl p-5" style={cardStyle}>
                     <div className="flex items-center justify-between mb-4">
                       <div className="flex items-center gap-2">
