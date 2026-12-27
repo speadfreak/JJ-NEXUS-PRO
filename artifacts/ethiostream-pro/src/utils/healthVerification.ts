@@ -27,7 +27,7 @@ export interface MonteCarloResult {
   pValue: number
   simulations: number
   histogram: { bin: string; count: number; value: number }[]
-  verdict: 'GENUINE ALPHA' | 'MARGINAL' | 'NOT SIGNIFICANT' | 'INSUFFICIENT SAMPLE'
+  verdict: 'GENUINE ALPHA' | 'SIGNIFICANT' | 'MARGINAL' | 'NOT SIGNIFICANT' | 'INSUFFICIENT SAMPLE'
 }
 
 export interface PosteriorResult {
@@ -176,6 +176,7 @@ export function runMonteCarlo(
   simulations = DEFAULT_SIMULATIONS,
   providedSeed?: number,
   annualization = FOUR_WEEK_SHARPE_ANNUALIZATION,
+  options: { signalDates?: string[]; signalDirections?: ('LONG' | 'SHORT')[] } = {},
 ): MonteCarloResult {
   const clean = returns.filter(Number.isFinite)
   const seed = providedSeed ?? hashSeed([instrument, grade, direction, String(clean.length)])
@@ -188,17 +189,46 @@ export function runMonteCarlo(
   const usablePrices = prices.filter(row => Number.isFinite(row.close)).sort((a, b) => a.date.localeCompare(b.date))
   const maxStart = usablePrices.length - 5
 
+  // Circular-shift null (preferred when signal dates are known): shift every
+  // signal date by the same random number of weeks, preserving signal
+  // spacing, clustering and overlapping 4W holding periods while destroying
+  // the timing alignment being tested. IID random dates would break the
+  // overlap structure and misstate the null Sharpe variance.
+  const priceTimes = usablePrices.map(row => new Date(row.date).getTime())
+  const entryIndices = (options.signalDates ?? []).map(date => {
+    const target = new Date(date).getTime()
+    let best = -1; let bestDiff = Infinity
+    for (let i = 0; i < priceTimes.length; i += 1) {
+      const diff = Math.abs((priceTimes[i] ?? 0) - target)
+      if (diff < bestDiff) { bestDiff = diff; best = i }
+    }
+    return bestDiff < 7 * 86_400_000 ? best + 1 : -1 // entry = week after signal (publication lag)
+  })
+  const useShiftNull = entryIndices.length === clean.length && entryIndices.every(i => i >= 0) && usablePrices.length > 104
+  const signalDirection = (index: number): 'LONG' | 'SHORT' =>
+    options.signalDirections?.[index] ?? (direction === 'SHORT' ? 'SHORT' : 'LONG')
+
   for (let simulation = 0; simulation < simulations && !insufficient; simulation += 1) {
-    const sampled = maxStart >= 0 && usablePrices.length >= 5
-      ? Array.from({ length: clean.length }, () => forwardReturn(usablePrices, Math.floor(random() * (maxStart + 1)), direction) ?? 0)
-      : Array.from({ length: clean.length }, () => clean[Math.floor(random() * clean.length)] ?? 0)
+    let sampled: number[]
+    if (useShiftNull) {
+      const span = usablePrices.length - 4
+      const shift = 26 + Math.floor(random() * Math.max(1, span - 52))
+      sampled = entryIndices.map((entry, index) =>
+        forwardReturn(usablePrices, (entry + shift) % span, signalDirection(index)) ?? 0)
+    } else if (maxStart >= 0 && usablePrices.length >= 5) {
+      sampled = Array.from({ length: clean.length }, (_, index) =>
+        forwardReturn(usablePrices, Math.floor(random() * (maxStart + 1)), signalDirection(index)) ?? 0)
+    } else {
+      sampled = Array.from({ length: clean.length }, () => clean[Math.floor(random() * clean.length)] ?? 0)
+    }
     randomWinRateTotal += sampled.filter(value => value > 0).length / clean.length
     randomSharpes.push(sharpeRatio(sampled, annualization))
   }
 
-  const pValue = randomSharpes.length ? randomSharpes.filter(value => value >= actualSharpe).length / randomSharpes.length : 1
+  // +1 correction: a Monte Carlo p-value is never reported as exactly zero.
+  const pValue = randomSharpes.length ? (randomSharpes.filter(value => value >= actualSharpe).length + 1) / (randomSharpes.length + 1) : 1
   const percentile = randomSharpes.length ? randomSharpes.filter(value => value <= actualSharpe).length / randomSharpes.length : 0
-  const verdict = insufficient ? 'INSUFFICIENT SAMPLE' : pValue < 0.01 ? 'GENUINE ALPHA' : pValue < 0.1 ? 'MARGINAL' : 'NOT SIGNIFICANT'
+  const verdict = insufficient ? 'INSUFFICIENT SAMPLE' : pValue < 0.01 ? 'GENUINE ALPHA' : pValue < 0.05 ? 'SIGNIFICANT' : pValue < 0.1 ? 'MARGINAL' : 'NOT SIGNIFICANT'
   return {
     grade,
     instrument,
@@ -482,13 +512,29 @@ export function scoreVerification(components: {
   return Math.round(Object.entries(weights).reduce((score, [key, weight]) => score + Math.min(weight, Math.max(0, components[key as keyof typeof weights])), 0))
 }
 
-/** Map the strongest primary-hypothesis p-value to the report's 25-point scale. */
+/**
+ * Map the primary-hypothesis p-value to the 25-point scale on a continuous
+ * log-evidence curve (no cliffs). Anchors: p=0.10 -> 10 (marginal),
+ * p=0.05 -> 17.5 (significant at 5%), p=0.01 -> 21.25 (strong),
+ * p=0.001 -> 25. Interpolated in log10(p) between anchors.
+ */
 export function scoreMonteCarloPValue(pValue: number): number {
-  if (!Number.isFinite(pValue) || pValue >= 0.1) return 0
-  if (pValue < 0.001) return 25
-  if (pValue < 0.01) return 20
-  if (pValue < 0.05) return 15
-  return 8
+  if (!Number.isFinite(pValue) || pValue >= 0.2) return 0
+  if (pValue >= 0.1) {
+    const fraction = (Math.log10(0.2) - Math.log10(pValue)) / (Math.log10(0.2) - Math.log10(0.1))
+    return Math.round(fraction * 100) / 10
+  }
+  const anchors: [number, number][] = [[0.1, 10], [0.05, 17.5], [0.01, 21.25], [0.001, 25]]
+  if (pValue <= 0.001) return 25
+  for (let i = 0; i < anchors.length - 1; i += 1) {
+    const [pHigh, scoreHigh] = anchors[i]!
+    const [pLow, scoreLow] = anchors[i + 1]!
+    if (pValue <= pHigh && pValue >= pLow) {
+      const fraction = (Math.log10(pHigh) - Math.log10(pValue)) / (Math.log10(pHigh) - Math.log10(pLow))
+      return Math.round((scoreHigh + fraction * (scoreLow - scoreHigh)) * 10) / 10
+    }
+  }
+  return 10
 }
 
 /** Score tail risk using signed percentage returns and simulated drawdown. */

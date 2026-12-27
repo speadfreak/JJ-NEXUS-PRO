@@ -69,7 +69,7 @@ function metricStatus(value: number, max: number): 'HEALTHY' | 'WARNING' | 'CRIT
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const color = status === 'PASS' || status === 'HEALTHY' || status === 'SIGNIFICANT' ? GREEN
+  const color = status === 'PASS' || status === 'HEALTHY' || status === 'SIGNIFICANT' || status === 'GENUINE ALPHA' ? GREEN
     : status === 'FAIL' || status === 'CRITICAL' || status === 'NOT SIGNIFICANT' ? RED : AMBER
   return <span className="rounded border px-2 py-0.5 text-[9px] font-bold tracking-wider" style={{ color, borderColor: `${color}55`, background: `${color}12` }}>{status}</span>
 }
@@ -243,7 +243,7 @@ export default function HealthReport() {
       const regimes = await fetch('/api/backtest/regime-data').then(async response => response.ok ? (await response.json() as { data: RegimeRow[] }).data : []).catch(() => [])
       const results = datasets.map(dataset => runBacktest(dataset.cot, dataset.prices, regimes, { instrument: dataset.instrument, csiLookback: 156, nrsiLookback: 156, ncLongThreshold: 0.4, ncShortThreshold: 0.15, oiLookback: 26 }))
       const backtest = mergeBacktestResults(results)
-      setProgress(38); setMessage('Running seeded 10,000-draw historical-date Monte Carlo tests…')
+      setProgress(38); setMessage('Running seeded 10,000-draw circular-shift Monte Carlo tests…')
        const monteCarlo: MonteCarloResult[] = []
        const goldDataset = datasets.find(dataset => dataset.instrument === 'XAUUSD')
        const goldResult = results.find(item => item.params.instrument === 'XAUUSD')
@@ -261,6 +261,8 @@ export default function HealthReport() {
            'XAUUSD',
            group.direction,
            goldDataset?.prices ?? [],
+           undefined, undefined, undefined,
+           { signalDates: group.signals.map(signal => signal.date), signalDirections: group.signals.map(signal => signal.direction) },
          ))
           if (groupIndex === 0) {
             const oosSignals = goldLongSignals.filter(signal => signal.date >= '2015-01-01' && signal.date <= '2025-12-31')
@@ -270,6 +272,8 @@ export default function HealthReport() {
               'XAUUSD',
               'LONG',
               goldDataset?.prices ?? [],
+              undefined, undefined, undefined,
+              { signalDates: oosSignals.map(signal => signal.date), signalDirections: oosSignals.map(signal => signal.direction) },
             ))
           }
        }
@@ -277,8 +281,8 @@ export default function HealthReport() {
         const result = results.find(item => item.params.instrument === dataset.instrument)
         for (const grade of GRADES) {
           for (const direction of DIRECTIONS) {
-            const returns = result?.signals.filter(signal => signal.grade === grade && signal.direction === direction && signal.ret4W != null).map(signal => signal.ret4W as number) ?? []
-            monteCarlo.push(runMonteCarlo(returns, grade, dataset.instrument, direction, dataset.prices))
+            const cellSignals = result?.signals.filter(signal => signal.grade === grade && signal.direction === direction && signal.ret4W != null) ?? []
+            monteCarlo.push(runMonteCarlo(cellSignals.map(signal => signal.ret4W as number), grade, dataset.instrument, direction, dataset.prices, undefined, undefined, undefined, { signalDates: cellSignals.map(signal => signal.date), signalDirections: cellSignals.map(signal => signal.direction) }))
           }
         }
       }
@@ -368,8 +372,8 @@ export default function HealthReport() {
       <div className="grid items-center gap-5 lg:grid-cols-[220px_1fr]"><div className="flex flex-col items-center"><ScoreGauge score={report?.score ?? 0} /><span className="mt-1 text-[9px] text-gray-600">{report ? `Verified ${new Date(report.completedAt).toLocaleTimeString()}` : 'Awaiting verification'}</span></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">{([['MONTE CARLO', scoreBreakdown.monteCarlo, 25], ['MCMC', scoreBreakdown.mcmc, 20], ['BOOTSTRAP', scoreBreakdown.bootstrap, 15], ['OVERFITTING', scoreBreakdown.overfitting, 15], ['INTEGRITY', scoreBreakdown.integrity, 15], ['RISK', scoreBreakdown.risk, 10]] as [string, number, number][]).map(([label, value, max]) => <div key={label} className="rounded-lg border border-white/8 bg-white/[.025] p-3"><div className="mb-2 flex items-center justify-between gap-2 text-[10px] text-gray-500"><span>{label}</span><span className="font-mono">{value.toFixed(1)}/{max}</span></div><div className="mb-2 h-1 overflow-hidden rounded bg-white/10"><div className="h-full rounded" style={{ width: `${Math.min(100, value / max * 100)}%`, background: scoreBreakdown[value === 0 ? 'risk' : 'monteCarlo'] >= 0 ? (metricStatus(value, max) === 'HEALTHY' ? GREEN : metricStatus(value, max) === 'WARNING' ? AMBER : RED) : RED }} /></div><div className="text-[10px] font-bold tracking-widest" style={{ color: metricStatus(value, max) === 'HEALTHY' ? GREEN : metricStatus(value, max) === 'WARNING' ? AMBER : RED }}>{metricStatus(value, max)}</div></div>)}</div></div>
     </CollapsiblePanel>
 
-     <CollapsiblePanel title="COT Signal Monte Carlo Verification" eyebrow="02 · Historical-date null distribution" description="The three combined XAUUSD hypotheses appear first, followed by the OOS check and exploratory instrument/grade/direction cells. Each test uses 10,000 seeded Monte Carlo draws from the same weekly price history." action={<span className="text-[10px] text-gray-600">22 cells · 10,000 draws</span>}>
-     {!report ? <EmptyState text="Run verification to test whether the signal results outperform random dates." /> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">{report.results.map(result => <div key={`${result.instrument}-${result.direction}-${result.grade}`} className="rounded-lg border border-white/8 bg-white/[.02] p-3"><div className="mb-2 flex items-center justify-between gap-2"><span className="font-mono text-[11px] font-bold text-white">{result.instrument} · {result.direction} · {result.grade}</span><StatusBadge status={result.verdict} /></div>{result.insufficient ? <div className="flex h-40 items-center text-center text-[10px] text-amber-400">Insufficient sample size (n={result.sampleSize}). At least five completed signals are required.</div> : <><div className="grid grid-cols-2 gap-2 text-[10px]"><Metric label="Win rate" value={percent(result.actualWinRate)} hint={`random ${percent(result.randomWinRate)}`} /><Metric label="Sharpe" value={decimal(result.actualSharpe)} hint={`raw ${decimal(result.rawSharpe)} · random P95 ${decimal(result.randomSharpeP95)}`} /><Metric label="Percentile" value={percent(result.percentile)} hint={`seed ${result.seed}`} /><Metric label="p-value" value={`${result.pValue.toFixed(4)} ${pStars(result.pValue)}`} hint={result.verdict} /></div><div className="mt-3 h-24"><ResponsiveContainer width="100%" height="100%"><BarChart data={result.histogram}><XAxis dataKey="bin" hide /><YAxis hide /><Tooltip content={<ChartTip />} /><Bar dataKey="count" fill={`${GOLD}90`} isAnimationActive={false} /><ReferenceLine x={result.actualSharpe.toFixed(2)} stroke={RED} strokeWidth={2} /></BarChart></ResponsiveContainer></div><p className="mt-2 text-[9px] leading-relaxed text-gray-500">Actual Sharpe {decimal(result.actualSharpe)} (raw {decimal(result.rawSharpe)}) is at the {percent(result.percentile)} percentile of random chance (p = {result.pValue.toFixed(3)}). {result.verdict === 'GENUINE ALPHA' ? 'SIGNIFICANT.' : 'NOT SIGNIFICANT.'}</p></>}</div>)}</div>}
+     <CollapsiblePanel title="COT Signal Monte Carlo Verification" eyebrow="02 · Circular-shift null distribution" description="The three combined XAUUSD hypotheses appear first, followed by the OOS check and exploratory instrument/grade/direction cells. Each test uses 10,000 seeded circular-shift draws: signal dates shift together, preserving spacing and overlapping holding periods while destroying timing alignment." action={<span className="text-[10px] text-gray-600">22 cells · 10,000 draws</span>}>
+     {!report ? <EmptyState text="Run verification to test whether the signal results outperform random dates." /> : <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">{report.results.map(result => <div key={`${result.instrument}-${result.direction}-${result.grade}`} className="rounded-lg border border-white/8 bg-white/[.02] p-3"><div className="mb-2 flex items-center justify-between gap-2"><span className="font-mono text-[11px] font-bold text-white">{result.instrument} · {result.direction} · {result.grade}</span><StatusBadge status={result.verdict} /></div>{result.insufficient ? <div className="flex h-40 items-center text-center text-[10px] text-amber-400">Insufficient sample size (n={result.sampleSize}). At least five completed signals are required.</div> : <><div className="grid grid-cols-2 gap-2 text-[10px]"><Metric label="Win rate" value={percent(result.actualWinRate)} hint={`random ${percent(result.randomWinRate)}`} /><Metric label="Sharpe" value={decimal(result.actualSharpe)} hint={`raw ${decimal(result.rawSharpe)} · random P95 ${decimal(result.randomSharpeP95)}`} /><Metric label="Percentile" value={percent(result.percentile)} hint={`seed ${result.seed}`} /><Metric label="p-value" value={`${result.pValue.toFixed(4)} ${pStars(result.pValue)}`} hint={result.verdict} /></div><div className="mt-3 h-24"><ResponsiveContainer width="100%" height="100%"><BarChart data={result.histogram}><XAxis dataKey="bin" hide /><YAxis hide /><Tooltip content={<ChartTip />} /><Bar dataKey="count" fill={`${GOLD}90`} isAnimationActive={false} /><ReferenceLine x={result.actualSharpe.toFixed(2)} stroke={RED} strokeWidth={2} /></BarChart></ResponsiveContainer></div><p className="mt-2 text-[9px] leading-relaxed text-gray-500">Actual Sharpe {decimal(result.actualSharpe)} (raw {decimal(result.rawSharpe)}) is at the {percent(result.percentile)} percentile of random chance (p = {result.pValue.toFixed(3)}). {result.verdict === 'GENUINE ALPHA' || result.verdict === 'SIGNIFICANT' ? 'SIGNIFICANT.' : result.verdict === 'MARGINAL' ? 'MARGINAL.' : 'NOT SIGNIFICANT.'}</p></>}</div>)}</div>}
     </CollapsiblePanel>
 
     <CollapsiblePanel title="MCMC Bayesian Posterior Distributions" eyebrow="03 · Five-chain Metropolis–Hastings" description="Five 10,000-iteration chains estimate the true win rate and mean four-week return with weakly informative priors. R-hat below 1.10 indicates convergence.">
