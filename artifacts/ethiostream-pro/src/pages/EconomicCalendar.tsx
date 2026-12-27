@@ -40,6 +40,7 @@ interface ImpactAnalysis {
   aiText: string;
   pipImpacts: PipImpact[];
   precedents: HistoricalPrecedent[];
+  surprise: SurpriseAnalysis;
   tradeSetup: {
     pair: string;
     bias: 'BUY' | 'SELL' | 'WAIT';
@@ -236,10 +237,11 @@ function getDefaultPipImpacts(country: string): PipImpact[] {
     AUD: ['AUDUSD', 'AUDNZD', 'AUDJPY', 'XAUUSD'],
     CAD: ['USDCAD', 'CADJPY', 'EURCAD', 'XAUUSD'],
   };
+  const sensitivity: Record<string, number> = { XAUUSD: 140, GBPJPY: 90, EURJPY: 70, USDJPY: 55, GBPUSD: 50, EURUSD: 45 };
   return (pairMap[country] || ['EURUSD', 'GBPUSD', 'USDJPY', 'XAUUSD']).map(pair => ({
     pair,
-    bearPips: Math.round(20 + Math.random() * 40),
-    bullPips: Math.round(20 + Math.random() * 40),
+    bearPips: sensitivity[pair] ?? 40,
+    bullPips: Math.round((sensitivity[pair] ?? 40) * 1.1),
     direction: 'neutral' as const,
     correlation: 'direct' as const,
     note: `Moderate sensitivity to ${country} economic data releases.`
@@ -261,38 +263,127 @@ function getLivePrice(pair: string): number {
   return defaults[pair] || 1.0;
 }
 
+
+// ─── Surprise + confidence engine (real values only) ─────────────────────────
+export interface SurpriseAnalysis {
+  released: boolean;
+  actual: number | null;
+  forecast: number | null;
+  previous: number | null;
+  surprise: number | null;          // actual - forecast, native units
+  surprisePct: number | null;       // surprise relative to forecast/previous scale
+  currencyBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'PENDING';
+  magnitude: 'HUGE' | 'STRONG' | 'MODERATE' | 'SMALL' | 'IN LINE' | 'PENDING';
+  confidence: number;               // 0-92, computed — never hardcoded
+  breakdown: { label: string; points: number; max: number }[];
+  verdict: string;
+}
+
+export function parseEconomicValue(raw: string): number | null {
+  if (!raw) return null;
+  const text = raw.trim().replace(/,/g, '');
+  const match = text.match(/-?\d+(?:\.\d+)?/);
+  if (!match) return null;
+  let value = parseFloat(match[0]);
+  const suffix = text.slice((match.index ?? 0) + match[0].length).trim().toUpperCase();
+  if (suffix.startsWith('K')) value *= 1_000;
+  else if (suffix.startsWith('M')) value *= 1_000_000;
+  else if (suffix.startsWith('B')) value *= 1_000_000_000;
+  else if (suffix.startsWith('T')) value *= 1_000_000_000_000;
+  return Number.isFinite(value) ? value : null;
+}
+
+/** +1 when a higher print strengthens the currency, -1 when it weakens it. */
+function eventPolarity(title: string): number {
+  const t = title.toLowerCase();
+  if (/unemployment rate|jobless claims|continuing claims|initial claims/.test(t)) return -1;
+  return 1; // growth, jobs added, inflation (hawkish), PMI, sales, rates...
+}
+
+export function analyzeSurprise(event: CalendarEvent, now = new Date()): SurpriseAnalysis {
+  const actual = parseEconomicValue(event.actual);
+  const forecast = parseEconomicValue(event.forecast);
+  const previous = parseEconomicValue(event.previous);
+  const impactPoints = event.impact === 'HIGH' ? 25 : event.impact === 'MEDIUM' ? 15 : 8;
+  const breakdown: { label: string; points: number; max: number }[] = [
+    { label: `Impact (${event.impact})`, points: impactPoints, max: 25 },
+  ];
+
+  if (actual === null) {
+    const ms = new Date(event.date).getTime() - now.getTime();
+    const proximity = ms <= 0 ? 12 : ms < 3600_000 ? 15 : ms < 6 * 3600_000 ? 10 : ms < 24 * 3600_000 ? 6 : 3;
+    breakdown.push(
+      { label: 'Forecast available', points: forecast !== null ? 15 : 0, max: 15 },
+      { label: 'Previous available', points: previous !== null ? 10 : 0, max: 10 },
+      { label: 'Release proximity', points: proximity, max: 15 },
+    );
+    const confidence = Math.min(65, breakdown.reduce((sum, b) => sum + b.points, 0));
+    return {
+      released: false, actual, forecast, previous, surprise: null, surprisePct: null,
+      currencyBias: 'PENDING', magnitude: 'PENDING', confidence, breakdown,
+      verdict: `Pre-release readiness ${confidence}% — directional confidence unlocks when the actual prints.`,
+    };
+  }
+
+  const surprise = forecast !== null ? actual - forecast : null;
+  const scale = Math.max(Math.abs(forecast ?? 0), Math.abs(previous ?? 0), 0.1);
+  const surprisePct = surprise !== null ? (surprise / scale) * 100 : null;
+  const signed = (surprisePct ?? 0) * eventPolarity(event.title);
+  const absPct = Math.abs(surprisePct ?? 0);
+  const magnitude: SurpriseAnalysis['magnitude'] =
+    surprise === null ? 'MODERATE' : absPct >= 40 ? 'HUGE' : absPct >= 20 ? 'STRONG' : absPct >= 8 ? 'MODERATE' : absPct >= 2 ? 'SMALL' : 'IN LINE';
+  const currencyBias: SurpriseAnalysis['currencyBias'] =
+    surprise === null || absPct < 2 ? 'NEUTRAL' : signed > 0 ? 'BULLISH' : 'BEARISH';
+
+  const surprisePoints = surprise === null ? 8 : Math.min(35, Math.round(6 + Math.sqrt(absPct) * 5.2));
+  const ageHours = Math.max(0, (now.getTime() - new Date(event.date).getTime()) / 3600_000);
+  const freshness = ageHours < 2 ? 15 : ageHours < 24 ? 10 : ageHours < 72 ? 5 : 2;
+  const trendAlign = previous !== null && forecast !== null && Math.sign(actual - previous) === Math.sign(surprise ?? 0) && surprise !== 0 ? 10 : 4;
+  breakdown.push(
+    { label: `Surprise size (${magnitude.toLowerCase()})`, points: surprisePoints, max: 35 },
+    { label: 'Forecast benchmark', points: forecast !== null ? 12 : 0, max: 12 },
+    { label: 'Trend vs previous', points: trendAlign, max: 10 },
+    { label: 'Freshness', points: freshness, max: 15 },
+  );
+  const confidence = Math.max(5, Math.min(92, breakdown.reduce((sum, b) => sum + b.points, 0)));
+  return {
+    released: true, actual, forecast, previous, surprise, surprisePct,
+    currencyBias, magnitude, confidence, breakdown,
+    verdict: surprise === null
+      ? `Released at ${event.actual} with no forecast benchmark — ${event.country} bias ${currencyBias.toLowerCase()}, confidence ${confidence}%.`
+      : `${event.title} printed ${event.actual} vs ${event.forecast} forecast (${surprisePct !== null && surprisePct >= 0 ? '+' : ''}${surprisePct?.toFixed(1)}% surprise, ${magnitude.toLowerCase()}) → ${event.country} ${currencyBias.toLowerCase()} with ${confidence}% confidence.`,
+  };
+}
+
 function buildTradeSetup(event: CalendarEvent, pipData: PipImpact[]): ImpactAnalysis['tradeSetup'] {
   const db = getEventDatabase(event.title);
   if (!db && !pipData.length) return null;
   const primary = db?.primaryPair || pipData[0]?.pair || 'XAUUSD';
   const price = getLivePrice(primary);
-  const beaten = event.actual && event.forecast
-    ? parseFloat(event.actual.replace(/[^0-9.-]/g, '')) > parseFloat(event.forecast.replace(/[^0-9.-]/g, ''))
-    : null;
+  const surprise = analyzeSurprise(event);
   let bias: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
-  let confidence = 55;
-  if (beaten === true) {
-    const d = pipData.find(p => p.pair === primary);
-    bias = d?.correlation === 'inverse' ? 'SELL' : 'BUY';
-    confidence = 70;
-  } else if (beaten === false) {
-    const d = pipData.find(p => p.pair === primary);
-    bias = d?.correlation === 'inverse' ? 'BUY' : 'SELL';
-    confidence = 68;
+  if (surprise.currencyBias === 'BULLISH' || surprise.currencyBias === 'BEARISH') {
+    const bullish = surprise.currencyBias === 'BULLISH';
+    if (primary === 'XAUUSD') bias = bullish && event.country === 'USD' ? 'SELL' : bullish ? 'BUY' : event.country === 'USD' ? 'BUY' : 'SELL';
+    else if (primary.startsWith(event.country)) bias = bullish ? 'BUY' : 'SELL';
+    else if (primary.endsWith(event.country)) bias = bullish ? 'SELL' : 'BUY';
+    else {
+      const d = pipData.find(p => p.pair === primary);
+      bias = (d?.correlation === 'inverse') === bullish ? 'SELL' : 'BUY';
+    }
   }
-  const slPips = primary === 'XAUUSD' ? 25 : primary.includes('JPY') ? 0.35 : 0.0035;
+  const volScale = surprise.magnitude === 'HUGE' ? 1.8 : surprise.magnitude === 'STRONG' ? 1.4 : surprise.magnitude === 'MODERATE' ? 1.15 : 1;
+  const slPips = (primary === 'XAUUSD' ? 25 : primary.includes('JPY') ? 0.35 : 0.0035) * volScale;
   const tp1Pips = slPips * 1.5;
   const tp2Pips = slPips * 3;
   const dec = (n: number) => primary === 'XAUUSD' ? n.toFixed(2) : primary.includes('JPY') ? n.toFixed(3) : n.toFixed(5);
   return {
-    pair: primary, bias, rr: '1:2', confidence,
+    pair: primary, bias, rr: '1:2', confidence: surprise.confidence,
     entry: dec(price),
     sl: bias === 'BUY' ? dec(price - slPips) : dec(price + slPips),
     tp1: bias === 'BUY' ? dec(price + tp1Pips) : dec(price - tp1Pips),
     tp2: bias === 'BUY' ? dec(price + tp2Pips) : dec(price - tp2Pips),
-    rationale: beaten !== null
-      ? `${event.title} ${beaten ? 'BEAT' : 'MISSED'} forecast (${event.actual} vs ${event.forecast}). Historical data suggests ${bias} ${primary} with ${confidence}% accuracy.`
-      : `Pre-event setup for ${event.title}. Wait for actual release then trade momentum.`,
+    rationale: surprise.verdict + (bias === 'WAIT' ? ' Wait for the print, then trade the surprise direction.' : ` Setup: ${bias} ${primary}, stop scaled ×${volScale} for ${surprise.magnitude.toLowerCase()} surprise volatility.`),
   };
 }
 
@@ -410,26 +501,7 @@ export default function EconomicCalendar() {
       })));
       setDataSource('live');
     } catch (e: any) {
-      // Show realistic placeholder anchored to current week
-      const d = (offsetDays: number, h = 14, m = 30) => {
-        const dt = new Date(Date.now() + offsetDays * 86400000);
-        dt.setUTCHours(h, m, 0, 0);
-        return dt.toISOString();
-      };
-      setEvents([
-        { title: 'FOMC Meeting Minutes',   country: 'USD', date: d(0, 18, 0),  impact: 'HIGH',   forecast: 'Hawkish', previous: 'Neutral',  actual: '' },
-        { title: 'Non-Farm Payrolls',      country: 'USD', date: d(1, 12, 30), impact: 'HIGH',   forecast: '175K',    previous: '228K',     actual: '' },
-        { title: 'CPI m/m',               country: 'USD', date: d(2, 12, 30), impact: 'HIGH',   forecast: '0.3%',    previous: '0.2%',     actual: '' },
-        { title: 'ECB Rate Decision',      country: 'EUR', date: d(3, 12, 15), impact: 'HIGH',   forecast: '3.50%',   previous: '3.75%',    actual: '' },
-        { title: 'BOE Rate Statement',     country: 'GBP', date: d(4, 12, 0),  impact: 'HIGH',   forecast: '4.75%',   previous: '4.75%',    actual: '' },
-        { title: 'Retail Sales m/m',       country: 'USD', date: d(5, 12, 30), impact: 'MEDIUM', forecast: '0.4%',    previous: '-0.1%',    actual: '' },
-        { title: 'PMI Manufacturing',      country: 'EUR', date: d(6, 8, 0),   impact: 'MEDIUM', forecast: '49.8',    previous: '49.0',     actual: '' },
-        { title: 'GDP q/q',               country: 'EUR', date: d(-1, 9, 0),  impact: 'HIGH',   forecast: '0.3%',    previous: '0.4%',     actual: '0.3%' },
-        { title: 'Unemployment Rate',      country: 'USD', date: d(-2, 12, 30),impact: 'HIGH',   forecast: '4.1%',    previous: '4.0%',     actual: '4.2%' },
-        { title: 'BOJ Policy Rate',        country: 'JPY', date: d(7, 3, 0),   impact: 'HIGH',   forecast: '0.50%',   previous: '0.25%',    actual: '' },
-        { title: 'RBA Rate Decision',      country: 'AUD', date: d(8, 3, 30),  impact: 'HIGH',   forecast: '4.10%',   previous: '4.10%',    actual: '' },
-        { title: 'Trade Balance',          country: 'USD', date: d(9, 12, 30), impact: 'MEDIUM', forecast: '-$68.0B', previous: '-$71.4B',  actual: '' },
-      ]);
+      // Honest failure: no invented events. Keep any previously loaded real data.
       setDataSource('fallback');
       setFetchError(e.message);
     }
@@ -472,18 +544,20 @@ export default function EconomicCalendar() {
     setSelectedEvent(event);
     const db = getEventDatabase(event.title);
     const pipImpacts = db?.pairs || getDefaultPipImpacts(event.country);
-    const beaten = event.actual && event.forecast
-      ? parseFloat(event.actual.replace(/[^0-9.-]/g, '')) > parseFloat(event.forecast.replace(/[^0-9.-]/g, ''))
-      : null;
-    const directedImpacts = pipImpacts.map(p => ({
-      ...p,
-      direction: beaten === null ? 'neutral' as const
-        : beaten ? (p.correlation === 'inverse' ? 'bear' : 'bull') as 'bull' | 'bear' | 'neutral'
-        : (p.correlation === 'inverse' ? 'bull' : 'bear') as 'bull' | 'bear' | 'neutral'
-    }));
+    const surprise = analyzeSurprise(event);
+    const currencyBullish = surprise.currencyBias === 'BULLISH' ? true : surprise.currencyBias === 'BEARISH' ? false : null;
+    const directedImpacts = pipImpacts.map(p => {
+      if (currencyBullish === null) return { ...p, direction: 'neutral' as const };
+      let pairBullish: boolean;
+      if (p.pair === 'XAUUSD') pairBullish = event.country === 'USD' ? !currencyBullish : currencyBullish;
+      else if (p.pair.startsWith(event.country)) pairBullish = currencyBullish;
+      else if (p.pair.endsWith(event.country)) pairBullish = !currencyBullish;
+      else pairBullish = (p.correlation === 'inverse') !== currencyBullish;
+      return { ...p, direction: pairBullish ? 'bull' as const : 'bear' as const };
+    });
     const tradeSetup = buildTradeSetup(event, directedImpacts);
     const precedents = db?.precedents || [];
-    setImpactAnalysis({ loading: true, aiText: '', pipImpacts: directedImpacts, precedents, tradeSetup });
+    setImpactAnalysis({ loading: true, aiText: '', pipImpacts: directedImpacts, precedents, tradeSetup, surprise });
 
     try {
       const response = await fetch('/api/analysis/event-impact', {
@@ -502,6 +576,7 @@ export default function EconomicCalendar() {
           eventTitle: event.title, country: event.country, impact: event.impact,
           forecast: event.forecast, previous: event.previous, actual: event.actual,
           pair: db?.primaryPair || (event.country === 'USD' ? 'XAUUSD' : `${event.country}USD`),
+          surprise: surprise.verdict,
         }),
       });
       const reader = response.body!.getReader();
@@ -597,7 +672,7 @@ export default function EconomicCalendar() {
                     </span>
                   : <span className="flex items-center gap-1.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                      Estimated — API unavailable
+                      Feed unavailable — retrying
                     </span>}
                 &nbsp;·&nbsp;Auto-refresh 5m
               </p>
@@ -714,7 +789,7 @@ export default function EconomicCalendar() {
         {fetchError && (
           <span className="text-xs text-amber-500 flex items-center gap-1 ml-2">
             <AlertTriangle className="w-3 h-3" />
-            Live feed unavailable — showing estimated schedule
+            Live feed unavailable — no data shown, retrying automatically
           </span>
         )}
       </div>
@@ -985,6 +1060,44 @@ export default function EconomicCalendar() {
                     );
                   })()}
                 </div>
+
+                {/* Surprise + confidence engine */}
+                {impactAnalysis?.surprise && (
+                  <div className="rounded-xl border border-[rgba(212,175,55,0.25)] bg-black/40 p-4">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="font-bold text-white text-sm flex items-center gap-2"><Zap className="w-4 h-4 text-[var(--gold)]" /> Surprise Engine</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                        impactAnalysis.surprise.currencyBias === 'BULLISH' ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10'
+                        : impactAnalysis.surprise.currencyBias === 'BEARISH' ? 'text-red-300 border-red-500/40 bg-red-500/10'
+                        : 'text-amber-300 border-amber-500/40 bg-amber-500/10'}`}>
+                        {selectedEvent.country} {impactAnalysis.surprise.currencyBias} · {impactAnalysis.surprise.magnitude}
+                      </span>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <span className="font-mono font-black text-3xl text-[var(--gold)] leading-none">{impactAnalysis.surprise.confidence}%</span>
+                      <span className="text-[10px] uppercase tracking-widest text-gray-500 pb-0.5">{impactAnalysis.surprise.released ? 'directional confidence' : 'pre-release readiness'}</span>
+                      {impactAnalysis.surprise.surprisePct !== null && (
+                        <span className="ml-auto font-mono text-xs text-gray-400">surprise {impactAnalysis.surprise.surprisePct >= 0 ? '+' : ''}{impactAnalysis.surprise.surprisePct.toFixed(1)}%</span>
+                      )}
+                    </div>
+                    <div className="mt-2 h-2.5 rounded-full bg-[#161616] overflow-hidden">
+                      <motion.div className="h-full rounded-full" style={{ background: 'linear-gradient(90deg,#8a6d1f,#D4AF37,#22c55e)', boxShadow: '0 0 14px rgba(212,175,55,0.6)' }}
+                        initial={{ width: 0 }} animate={{ width: `${impactAnalysis.surprise.confidence}%` }} transition={{ duration: 0.8, ease: 'easeOut' }} />
+                    </div>
+                    <div className="mt-3 space-y-1.5">
+                      {impactAnalysis.surprise.breakdown.map(b => (
+                        <div key={b.label} className="flex items-center gap-2 text-[10px]">
+                          <span className="w-36 text-gray-500 truncate">{b.label}</span>
+                          <div className="flex-1 h-1.5 rounded-full bg-[#161616] overflow-hidden">
+                            <div className="h-full rounded-full bg-[var(--gold)]" style={{ width: `${b.max ? (b.points / b.max) * 100 : 0}%` }} />
+                          </div>
+                          <span className="font-mono text-gray-400 w-12 text-right">{b.points}/{b.max}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-gray-400 mt-3 leading-relaxed">{impactAnalysis.surprise.verdict}</p>
+                  </div>
+                )}
 
                 {/* Trade Setup */}
                 {impactAnalysis?.tradeSetup && (

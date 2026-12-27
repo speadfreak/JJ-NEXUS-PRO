@@ -1,245 +1,192 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Flame, RefreshCcw, TrendingUp, TrendingDown, Brain } from 'lucide-react'
+import { Flame, RefreshCcw, TrendingUp, TrendingDown, Brain, Target } from 'lucide-react'
 import { useLivePrices, formatPriceForSymbol } from '@/utils/priceEngine'
 import { callAlchemistAI } from '@/utils/freeAI'
 import ReactMarkdown from 'react-markdown'
 
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'AUD', 'NZD', 'CAD']
-const CURRENCY_FLAGS: Record<string, string> = {
-  USD: '🇺🇸', EUR: '🇪🇺', GBP: '🇬🇧', JPY: '🇯🇵',
-  CHF: '🇨🇭', AUD: '🇦🇺', NZD: '🇳🇿', CAD: '🇨🇦',
+const FLAGS: Record<string, string> = { USD: '🇺🇸', EUR: '🇪🇺', GBP: '🇬🇧', JPY: '🇯🇵', CHF: '🇨🇭', AUD: '🇦🇺', NZD: '🇳🇿', CAD: '🇨🇦' }
+type Horizon = 'd1' | 'w1' | 'm1'
+const HORIZONS: { key: Horizon; label: string }[] = [
+  { key: 'd1', label: '1 Day' },
+  { key: 'w1', label: '1 Week' },
+  { key: 'm1', label: '1 Month' },
+]
+
+interface CurrencyRow { code: string; d1: number; w1: number; m1: number; d1Score: number; w1Score: number; m1Score: number }
+interface ConfluenceRow {
+  pair: string; direction: 'BUY' | 'SELL'; score: number; alignment: number
+  diffs: Record<Horizon, number>; returns: Record<Horizon, number>
+}
+interface StrengthData {
+  source: string; pairsUsed: number; fetchedAt: string; cached?: boolean
+  currencies: CurrencyRow[]; pairReturns: Record<string, Record<Horizon, number>>; confluence: ConfluenceRow[]
 }
 
-function computeStrength(prices: Record<string, number>): Record<string, number> {
-  const scores: Record<string, number> = {}
-  CURRENCIES.forEach(c => { scores[c] = 50 })
-
-  // USD is the base — compute relative strengths from live prices
-  if (prices.EURUSD && prices.EURUSD > 0) scores.EUR = prices.EURUSD > 1.1 ? 75 : prices.EURUSD > 1.05 ? 60 : prices.EURUSD > 1.0 ? 45 : 30
-  if (prices.GBPUSD && prices.GBPUSD > 0) scores.GBP = prices.GBPUSD > 1.3 ? 80 : prices.GBPUSD > 1.25 ? 65 : prices.GBPUSD > 1.2 ? 50 : 35
-  if (prices.USDJPY && prices.USDJPY > 0) scores.JPY = prices.USDJPY > 155 ? 20 : prices.USDJPY > 145 ? 35 : prices.USDJPY > 135 ? 50 : 65
-  if (prices.USDCHF && prices.USDCHF > 0) scores.CHF = prices.USDCHF > 0.95 ? 30 : prices.USDCHF > 0.90 ? 50 : prices.USDCHF > 0.85 ? 65 : 80
-  if (prices.AUDUSD && prices.AUDUSD > 0) scores.AUD = prices.AUDUSD > 0.70 ? 70 : prices.AUDUSD > 0.65 ? 55 : prices.AUDUSD > 0.60 ? 40 : 25
-  if (prices.NZDUSD && prices.NZDUSD > 0) scores.NZD = prices.NZDUSD > 0.65 ? 70 : prices.NZDUSD > 0.60 ? 55 : prices.NZDUSD > 0.55 ? 40 : 25
-  if (prices.USDCAD && prices.USDCAD > 0) scores.CAD = prices.USDCAD > 1.40 ? 25 : prices.USDCAD > 1.35 ? 40 : prices.USDCAD > 1.30 ? 55 : 70
-
-  // USD strength based on DXY if available, else derived
-  if (prices.DXY && prices.DXY > 0) {
-    scores.USD = prices.DXY > 106 ? 85 : prices.DXY > 102 ? 70 : prices.DXY > 98 ? 55 : prices.DXY > 94 ? 40 : 25
-  } else {
-    const othersAvg = CURRENCIES.filter(c => c !== 'USD').reduce((s, c) => s + scores[c], 0) / 7
-    scores.USD = Math.round(100 - othersAvg)
-  }
-
-  // Normalize 0-100
-  const vals = Object.values(scores)
-  const min = Math.min(...vals)
-  const max = Math.max(...vals)
-  const range = max - min || 1
-  CURRENCIES.forEach(c => {
-    scores[c] = Math.round(((scores[c] - min) / range) * 100)
-  })
-
-  return scores
-}
-
-function getCrossStrength(c1: string, c2: string, strength: Record<string, number>): number {
-  if (c1 === c2) return 0
-  return (strength[c1] - strength[c2]) / 100 // -1 to 1
-}
-
-function strengthColor(val: number): { bg: string; text: string } {
-  if (val >= 80) return { bg: '#14532d', text: '#86efac' }
-  if (val >= 65) return { bg: '#166534', text: '#4ade80' }
-  if (val >= 50) return { bg: '#365314', text: '#a3e635' }
-  if (val >= 35) return { bg: '#713f12', text: '#fbbf24' }
-  if (val >= 20) return { bg: '#7f1d1d', text: '#f87171' }
-  return { bg: '#450a0a', text: '#fca5a5' }
-}
-
-function crossColor(val: number): string {
-  if (val > 0.6) return 'bg-[#14532d] text-[#86efac]'
-  if (val > 0.3) return 'bg-[#166534] text-[#4ade80]'
-  if (val > 0.1) return 'bg-[#3a5c1a] text-[#a3e635]'
-  if (val > -0.1) return 'bg-gray-800 text-gray-500'
-  if (val > -0.3) return 'bg-[#7f1d1d] text-[#fca5a5]'
-  if (val > -0.6) return 'bg-[#7f1d1d] text-[#f87171]'
-  return 'bg-[#450a0a] text-[#f87171]'
-}
-
-interface BestPair {
-  pair: string
-  reason: string
-  score: number
-  direction: 'BUY' | 'SELL'
-}
-
-function computeBestPairs(strength: Record<string, number>, prices: Record<string, number>): BestPair[] {
-  const sorted = CURRENCIES.sort((a, b) => strength[b] - strength[a])
-  const strongest = sorted[0]
-  const weakest = sorted[sorted.length - 1]
-  const pairs: BestPair[] = []
-
-  // Top strength divergences
-  for (let i = 0; i < 3; i++) {
-    for (let j = CURRENCIES.length - 1; j >= CURRENCIES.length - 3; j--) {
-      if (i >= j) continue
-      const strong = sorted[i]
-      const weak = sorted[j]
-      const diff = strength[strong] - strength[weak]
-      if (diff < 20) continue
-
-      let pair = ''
-      let direction: 'BUY' | 'SELL' = 'BUY'
-
-      // Try to construct the pair
-      if (strong === 'USD') {
-        pair = `USD${weak}`
-        direction = 'BUY'
-      } else if (weak === 'USD') {
-        pair = `${strong}USD`
-        direction = 'BUY'
-      } else {
-        pair = `${strong}${weak}`
-        direction = 'BUY'
-      }
-
-      const price = prices[pair]
-      pairs.push({
-        pair,
-        reason: `${strong} strength: ${strength[strong]}% vs ${weak} weakness: ${strength[weak]}%`,
-        score: Math.round((diff / 100) * 10 * 10) / 10,
-        direction,
-      })
-
-      if (pairs.length >= 5) break
-    }
-    if (pairs.length >= 5) break
-  }
-
-  return pairs.slice(0, 5).sort((a, b) => b.score - a.score)
+function heatStyle(diff: number, maxAbs: number): React.CSSProperties {
+  const intensity = Math.min(1, Math.abs(diff) / Math.max(maxAbs, 0.01))
+  if (Math.abs(diff) < 0.02) return { background: '#1a1d24', color: '#6b7280' }
+  return diff > 0
+    ? { background: `rgba(34,197,94,${0.12 + intensity * 0.55})`, color: intensity > 0.55 ? '#052e12' : '#86efac' }
+    : { background: `rgba(248,113,113,${0.12 + intensity * 0.55})`, color: intensity > 0.55 ? '#450a0a' : '#fca5a5' }
 }
 
 export default function CurrencyHeatmap() {
-  const { prices, loading, lastUpdate } = useLivePrices()
-  const [strength, setStrength] = useState<Record<string, number>>({})
+  const { prices } = useLivePrices()
+  const [data, setData] = useState<StrengthData | null>(null)
+  const [horizon, setHorizon] = useState<Horizon>('w1')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<{ c1: string; c2: string } | null>(null)
   const [commentary, setCommentary] = useState('')
   const [loadingCommentary, setLoadingCommentary] = useState(false)
-  const [selectedCell, setSelectedCell] = useState<{ c1: string; c2: string } | null>(null)
+
+  const load = useCallback(async (force = false) => {
+    setLoading(true)
+    try {
+      const res = await fetch(`/api/proxy/currency-strength${force ? '?force=true' : ''}`, { signal: AbortSignal.timeout(30000) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      setData(await res.json())
+      setError(null)
+    } catch (e: any) {
+      setError(e?.message || 'Strength feed unavailable')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    if (Object.keys(prices).length > 0) {
-      setStrength(computeStrength(prices))
-    }
-  }, [prices])
+    load()
+    const iv = setInterval(() => load(), 5 * 60 * 1000)
+    return () => clearInterval(iv)
+  }, [load])
 
-  const sortedByStrength = [...CURRENCIES].sort((a, b) => (strength[b] || 0) - (strength[a] || 0))
-  const bestPairs = computeBestPairs(strength, prices)
+  const currencies = useMemo(
+    () => [...(data?.currencies ?? [])].sort((a, b) => b[horizon] - a[horizon]),
+    [data, horizon],
+  )
+  const byCode = useMemo(() => Object.fromEntries(currencies.map(c => [c.code, c])), [currencies])
+  const maxAbsDiff = useMemo(() => {
+    let max = 0.01
+    for (const a of currencies) for (const b of currencies) max = Math.max(max, Math.abs(a[horizon] - b[horizon]))
+    return max
+  }, [currencies, horizon])
+  const strongest = currencies[0]
+  const weakest = currencies[currencies.length - 1]
 
   const handleCommentary = async () => {
+    if (!data) return
     setLoadingCommentary(true)
     setCommentary('')
-    const xauPrice = prices.XAUUSD || 0
     try {
       const res = await callAlchemistAI(`
-Currency Strength Analysis based on live forex prices. 
+Currency strength from REAL Yahoo daily closes across ${data.pairsUsed} crosses (mean signed log-return per currency). Source time ${data.fetchedAt}.
 
-Current live prices used for calculation:
-${['EURUSD','GBPUSD','USDJPY','USDCHF','AUDUSD','NZDUSD','USDCAD'].map(p => `${p}: ${prices[p] ? formatPriceForSymbol(p, prices[p]) : 'N/A'}`).join(', ')}
-${xauPrice > 0 ? `XAUUSD: ${formatPriceForSymbol('XAUUSD', xauPrice)}` : ''}
+Rankings (1D / 1W / 1M % strength, score 0-100):
+${currencies.map((c, i) => `${i + 1}. ${c.code}: ${c.d1}% / ${c.w1}% / ${c.m1}% (scores ${c.d1Score}/${c.w1Score}/${c.m1Score})`).join('\n')}
 
-Currency strength rankings (0-100%):
-${sortedByStrength.map((c, i) => `${i+1}. ${c}: ${strength[c] || 50}%`).join('\n')}
+Top confluence pairs (strength differential aligned across horizons):
+${data.confluence.slice(0, 6).map(c => `${c.pair} ${c.direction} score ${c.score}/100 alignment ${c.alignment}/3 diffs 1D ${c.diffs.d1}% 1W ${c.diffs.w1}% 1M ${c.diffs.m1}%`).join('\n')}
 
-Provide concise currency strength commentary:
-## 💱 Currency Strength Summary
+XAUUSD live: ${prices.XAUUSD ? formatPriceForSymbol('XAUUSD', prices.XAUUSD) : 'N/A'}
 
-**Strongest:** [Currency and why]
-**Weakest:** [Currency and why]
-
-**Key Observations:** [2-3 bullet points on notable strength shifts]
-
-**Best Setup Right Now:** [Most compelling pair and direction based on strength divergence]
-
-**Avoid:** [Which pair has conflicting strengths — avoid trading this]
-
-Keep it concise, actionable, and grounded in the Alchemist SMC framework.
-`, xauPrice, 'XAUUSD')
+Give concise, actionable commentary grounded ONLY in these numbers:
+## Currency Strength Summary
+**Strongest / Weakest:** with the actual % values
+**Momentum shifts:** where 1D disagrees with 1W/1M (rotation warning)
+**Best confluence setup:** pair, direction, why the alignment matters, invalidation idea
+**Avoid:** conflicting pair and why
+`, prices.XAUUSD || 0, 'XAUUSD')
       setCommentary(res)
     } catch {
-      setCommentary('⚠️ Commentary unavailable. Please try again.')
+      setCommentary('⚠️ Commentary unavailable. The strength data above is live — try AI again shortly.')
     }
     setLoadingCommentary(false)
   }
 
-  const COMMODITIES_PAIRS = [
-    { sym: 'XAUUSD', label: 'Gold', icon: '🥇' },
-    { sym: 'XAGUSD', label: 'Silver', icon: '🥈' },
-    { sym: 'USOIL', label: 'WTI Oil', icon: '🛢️' },
-    { sym: 'UKOIL', label: 'Brent', icon: '⚫' },
-  ]
-  const INDICES_PAIRS = [
-    { sym: 'US30', label: 'Dow Jones', icon: '🇺🇸' },
-    { sym: 'NAS100', label: 'NASDAQ', icon: '💻' },
-    { sym: 'SPX500', label: 'S&P 500', icon: '📊' },
-    { sym: 'GER40', label: 'DAX', icon: '🇩🇪' },
-    { sym: 'DXY', label: 'DXY Index', icon: '💵' },
-    { sym: 'VIX', label: 'VIX', icon: '📉' },
-  ]
-
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col gap-5 pb-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-3">
           <Flame className="w-7 h-7 text-[var(--gold)]" />
           <div>
             <h1 className="font-serif font-bold text-2xl text-[var(--gold)]">CURRENCY STRENGTH HEATMAP</h1>
             <p className="text-xs text-gray-500">
-              {lastUpdate ? `Live data — updated ${lastUpdate.toLocaleTimeString()}` : 'Loading live prices...'}
+              {data
+                ? <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    Real daily closes · {data.pairsUsed} crosses · {data.source} · {new Date(data.fetchedAt).toLocaleTimeString()}</span>
+                : 'Loading real cross data…'}
             </p>
           </div>
         </div>
-        {loading && <RefreshCcw className="w-4 h-4 text-[var(--gold)] animate-spin" />}
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-lg border border-white/10 overflow-hidden">
+            {HORIZONS.map(h => (
+              <button key={h.key} onClick={() => setHorizon(h.key)}
+                className={`px-3 py-1.5 text-xs font-bold transition-colors ${horizon === h.key ? 'bg-[rgba(212,175,55,0.25)] text-[var(--gold)]' : 'text-gray-500 hover:text-white'}`}>
+                {h.label}
+              </button>
+            ))}
+          </div>
+          <button onClick={() => load(true)} disabled={loading} className="p-2 rounded-lg border border-[rgba(212,175,55,0.25)] text-[var(--gold)] disabled:opacity-40" title="Force refresh">
+            <RefreshCcw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
       </div>
 
+      {error && !data && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-300">
+          Strength feed unavailable ({error}). No fake data shown — hit refresh.
+        </div>
+      )}
+
+      {strongest && weakest && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            { label: 'Strongest', value: `${FLAGS[strongest.code]} ${strongest.code}`, sub: `${strongest[horizon] >= 0 ? '+' : ''}${strongest[horizon]}% · score ${strongest[`${horizon}Score` as const]}`, color: '#22c55e' },
+            { label: 'Weakest', value: `${FLAGS[weakest.code]} ${weakest.code}`, sub: `${weakest[horizon] >= 0 ? '+' : ''}${weakest[horizon]}% · score ${weakest[`${horizon}Score` as const]}`, color: '#f87171' },
+            { label: 'Max divergence', value: `${(strongest[horizon] - weakest[horizon]).toFixed(2)}%`, sub: `${strongest.code} vs ${weakest.code}`, color: '#D4AF37' },
+            { label: 'Top confluence', value: data?.confluence[0] ? `${data.confluence[0].pair} ${data.confluence[0].direction}` : '—', sub: data?.confluence[0] ? `score ${data.confluence[0].score}/100 · ${data.confluence[0].alignment}/3 aligned` : '', color: '#60a5fa' },
+          ].map(card => (
+            <div key={card.label} className="rounded-xl border border-white/[0.07] bg-[hsl(var(--card))] p-3">
+              <p className="text-[9px] font-black uppercase tracking-widest text-gray-600">{card.label}</p>
+              <p className="text-lg font-black mt-1" style={{ color: card.color }}>{card.value}</p>
+              <p className="text-[10px] text-gray-500">{card.sub}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        {/* Heatmap Matrix */}
         <div className="xl:col-span-2 flex flex-col gap-5">
           <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[rgba(212,175,55,0.1)] bg-black/40">
-              <span className="font-bold text-sm text-white">📊 CURRENCY STRENGTH MATRIX</span>
-              <span className="text-xs text-gray-600 ml-3">Click any cell to see the pair</span>
+            <div className="px-4 py-3 border-b border-[rgba(212,175,55,0.1)] bg-black/40 flex items-center justify-between">
+              <span className="font-bold text-sm text-white">STRENGTH DIFFERENTIAL MATRIX · {HORIZONS.find(h => h.key === horizon)?.label}</span>
+              <span className="text-[10px] text-gray-600">cell = row − column % · click a pair</span>
             </div>
             <div className="p-3 overflow-x-auto">
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr>
-                    <th className="w-12 p-1 text-gray-600 text-left"></th>
-                    {CURRENCIES.map(c => (
-                      <th key={c} className="p-1 text-center text-gray-500 font-bold">{c}</th>
-                    ))}
+                    <th className="w-14 p-1" />
+                    {currencies.map(c => <th key={c.code} className="p-1 text-center text-gray-500 font-bold">{c.code}</th>)}
                   </tr>
                 </thead>
                 <tbody>
-                  {CURRENCIES.map(c1 => (
-                    <tr key={c1}>
-                      <td className="p-1 text-gray-500 font-bold text-xs">{CURRENCY_FLAGS[c1]} {c1}</td>
-                      {CURRENCIES.map(c2 => {
-                        if (c1 === c2) return <td key={c2} className="p-0.5"><div className="w-full h-8 bg-gray-900 rounded flex items-center justify-center text-gray-700 text-xs">—</div></td>
-                        const val = getCrossStrength(c1, c2, strength)
-                        const pair = c1 === 'USD' ? `USD${c2}` : c2 === 'USD' ? `${c1}USD` : `${c1}${c2}`
-                        const price = prices[pair] || prices[`${c2}${c1}`]
-                        const isSelected = selectedCell?.c1 === c1 && selectedCell?.c2 === c2
+                  {currencies.map(row => (
+                    <tr key={row.code}>
+                      <td className="p-1 text-gray-400 font-bold whitespace-nowrap">{FLAGS[row.code]} {row.code}</td>
+                      {currencies.map(col => {
+                        if (row.code === col.code) return <td key={col.code} className="p-0.5"><div className="h-9 bg-gray-900 rounded flex items-center justify-center text-gray-700">—</div></td>
+                        const diff = row[horizon] - col[horizon]
+                        const isSel = selected?.c1 === row.code && selected?.c2 === col.code
                         return (
-                          <td key={c2} className="p-0.5">
-                            <button
-                              onClick={() => setSelectedCell(isSelected ? null : { c1, c2 })}
-                              title={`${pair}: ${price ? formatPriceForSymbol(pair, price) : 'N/A'}`}
-                              className={`w-full h-8 rounded text-xs font-bold transition-all hover:scale-110 ${crossColor(val)} ${isSelected ? 'ring-2 ring-[var(--gold)]' : ''}`}
-                            >
-                              {val > 0 ? '+' : ''}{(val * 100).toFixed(0)}
+                          <td key={col.code} className="p-0.5">
+                            <button onClick={() => setSelected(isSel ? null : { c1: row.code, c2: col.code })}
+                              title={`${row.code}/${col.code} differential ${diff.toFixed(2)}%`}
+                              className={`w-full h-9 rounded text-[11px] font-black transition-transform hover:scale-110 ${isSel ? 'ring-2 ring-[var(--gold)]' : ''}`}
+                              style={heatStyle(diff, maxAbsDiff)}>
+                              {diff > 0 ? '+' : ''}{diff.toFixed(2)}
                             </button>
                           </td>
                         )
@@ -248,154 +195,103 @@ Keep it concise, actionable, and grounded in the Alchemist SMC framework.
                   ))}
                 </tbody>
               </table>
-              <div className="flex items-center gap-3 mt-3 justify-center text-[10px]">
-                <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-[#14532d]"></span> Strong Long</span>
-                <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-gray-800"></span> Neutral</span>
-                <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-[#450a0a]"></span> Strong Short</span>
-              </div>
+              {selected && byCode[selected.c1] && byCode[selected.c2] && (
+                <div className="mt-3 rounded-lg border border-[rgba(212,175,55,0.3)] bg-black/40 p-3 text-xs text-gray-300">
+                  <span className="font-black text-white">{selected.c1}/{selected.c2}</span>
+                  {' '}· differential 1D <b>{(byCode[selected.c1].d1 - byCode[selected.c2].d1).toFixed(2)}%</b>
+                  {' '}· 1W <b>{(byCode[selected.c1].w1 - byCode[selected.c2].w1).toFixed(2)}%</b>
+                  {' '}· 1M <b>{(byCode[selected.c1].m1 - byCode[selected.c2].m1).toFixed(2)}%</b>
+                  {' '}· bias <b className={byCode[selected.c1][horizon] >= byCode[selected.c2][horizon] ? 'text-emerald-400' : 'text-red-400'}>
+                    {byCode[selected.c1][horizon] >= byCode[selected.c2][horizon] ? `LONG ${selected.c1}` : `SHORT ${selected.c1}`}</b>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Commodities & Indices */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] p-4">
-              <h3 className="font-bold text-sm text-[var(--gold)] mb-3">🥇 COMMODITIES</h3>
-              <div className="space-y-2">
-                {COMMODITIES_PAIRS.map(({ sym, label, icon }) => {
-                  const price = prices[sym]
-                  return (
-                    <div key={sym} className="flex items-center gap-3 p-2 rounded-lg bg-black/30 border border-[rgba(212,175,55,0.08)]">
-                      <span className="text-lg">{icon}</span>
-                      <div className="flex-1">
-                        <div className="text-xs font-bold text-white">{label}</div>
-                        <div className="text-[10px] text-gray-500">{sym}</div>
-                      </div>
-                      <div className="font-mono text-sm font-bold text-[var(--gold)]">
-                        {price && price > 0 ? formatPriceForSymbol(sym, price) : <span className="text-gray-700">—</span>}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
+          <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[rgba(212,175,55,0.1)] bg-black/40 flex items-center gap-2">
+              <Target className="w-4 h-4 text-[var(--gold)]" />
+              <span className="font-bold text-sm text-white">CONFLUENCE LEADERBOARD</span>
+              <span className="text-[10px] text-gray-600">differential × horizon alignment</span>
             </div>
-
-            <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] p-4">
-              <h3 className="font-bold text-sm text-[var(--gold)] mb-3">📈 INDICES</h3>
-              <div className="space-y-2">
-                {INDICES_PAIRS.map(({ sym, label, icon }) => {
-                  const price = prices[sym]
-                  return (
-                    <div key={sym} className="flex items-center gap-3 p-2 rounded-lg bg-black/30 border border-[rgba(212,175,55,0.08)]">
-                      <span className="text-lg">{icon}</span>
-                      <div className="flex-1">
-                        <div className="text-xs font-bold text-white">{label}</div>
-                        <div className="text-[10px] text-gray-500">{sym}</div>
-                      </div>
-                      <div className="font-mono text-sm font-bold text-[var(--gold)]">
-                        {price && price > 0 ? formatPriceForSymbol(sym, price) : <span className="text-gray-700">—</span>}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
+            <div className="divide-y divide-white/[0.04]">
+              {(data?.confluence ?? []).map((row, i) => (
+                <div key={row.pair} className="flex items-center gap-3 px-4 py-2.5 text-xs">
+                  <span className="font-mono text-gray-600 w-5">#{i + 1}</span>
+                  <span className="font-black text-white w-16">{row.pair}</span>
+                  <span className={`font-black w-12 ${row.direction === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>{row.direction}</span>
+                  <div className="flex-1 h-2 rounded-full bg-[#161616] overflow-hidden">
+                    <motion.div className="h-full rounded-full" style={{ background: row.direction === 'BUY' ? 'linear-gradient(90deg,#14532d,#22c55e)' : 'linear-gradient(90deg,#7f1d1d,#f87171)' }}
+                      initial={{ width: 0 }} animate={{ width: `${Math.min(100, row.score)}%` }} transition={{ duration: 0.7, delay: i * 0.05 }} />
+                  </div>
+                  <span className="font-mono font-black text-[var(--gold)] w-14 text-right">{row.score}/100</span>
+                  <span className="hidden md:inline text-gray-500 w-36 text-right">1D {row.diffs.d1}% · 1W {row.diffs.w1}% · 1M {row.diffs.m1}%</span>
+                  <span className="hidden sm:inline px-1.5 py-0.5 rounded border border-white/10 text-gray-400">{row.alignment}/3</span>
+                </div>
+              ))}
+              {!data && <p className="px-4 py-6 text-xs text-gray-600 text-center">Loading confluence from real crosses…</p>}
             </div>
           </div>
         </div>
 
-        {/* Right Column: Rankings + Best Pairs + Commentary */}
-        <div className="flex flex-col gap-4">
-          {/* Currency Rankings */}
+        <div className="flex flex-col gap-5">
           <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] p-4">
-            <h3 className="font-bold text-sm text-[var(--gold)] mb-3">🏆 STRENGTH RANKINGS</h3>
-            <div className="space-y-2">
-              {sortedByStrength.map((c, i) => {
-                const s = strength[c] || 0
-                const { bg, text } = strengthColor(s)
+            <h3 className="font-bold text-sm text-[var(--gold)] mb-3">STRENGTH RANKING · {HORIZONS.find(h => h.key === horizon)?.label}</h3>
+            <div className="space-y-2.5">
+              {currencies.map((c, i) => {
+                const score = c[`${horizon}Score` as const]
+                const momentum = c.d1 - c.w1 / 5
                 return (
-                  <div key={c} className="flex items-center gap-3">
-                    <span className="text-xs text-gray-600 w-4 font-mono">{i + 1}</span>
-                    <span className="text-sm">{CURRENCY_FLAGS[c]}</span>
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="text-xs font-bold text-white">{c}</span>
-                        <span className="text-xs font-mono" style={{ color: text }}>{s}%</span>
-                      </div>
-                      <div className="h-1.5 bg-black/40 rounded-full overflow-hidden">
-                        <div
-                          className="h-full rounded-full transition-all duration-500"
-                          style={{ width: `${s}%`, backgroundColor: bg === '#14532d' ? '#22c55e' : bg === '#166534' ? '#4ade80' : bg === '#365314' ? '#a3e635' : bg === '#713f12' ? '#f59e0b' : '#ef4444' }}
-                        />
-                      </div>
+                  <div key={c.code}>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-gray-600 font-mono w-4">{i + 1}</span>
+                      <span>{FLAGS[c.code]}</span>
+                      <span className="font-black text-white w-10">{c.code}</span>
+                      <span className={`font-mono font-bold ${c[horizon] >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{c[horizon] >= 0 ? '+' : ''}{c[horizon]}%</span>
+                      <span className="ml-auto flex items-center gap-1 text-[10px] text-gray-500" title="Momentum: 1D vs average daily pace of 1W">
+                        {momentum >= 0 ? <TrendingUp className="w-3 h-3 text-emerald-400" /> : <TrendingDown className="w-3 h-3 text-red-400" />}
+                        {momentum >= 0 ? '+' : ''}{momentum.toFixed(2)}
+                      </span>
+                      <span className="font-mono text-gray-400 w-8 text-right">{score}</span>
                     </div>
-                    <span className="text-lg">
-                      {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : s <= 20 ? '⚠️' : ''}
-                    </span>
+                    <div className="mt-1 ml-6 h-2 rounded-full bg-[#161616] overflow-hidden">
+                      <motion.div className="h-full rounded-full"
+                        style={{ background: score >= 50 ? 'linear-gradient(90deg,#14532d,#22c55e,#a3e635)' : 'linear-gradient(90deg,#7f1d1d,#f87171,#fbbf24)' }}
+                        initial={{ width: 0 }} animate={{ width: `${score}%` }} transition={{ duration: 0.7, delay: i * 0.05 }} />
+                    </div>
+                    <p className="ml-6 mt-0.5 text-[9px] text-gray-600">1D {c.d1}% · 1W {c.w1}% · 1M {c.m1}%</p>
                   </div>
                 )
               })}
             </div>
+            <p className="mt-3 text-[9px] leading-relaxed text-gray-600">
+              Method: mean signed log-return across all 28 crosses per currency (base +, quote −).
+              Score = tanh-squashed cross-sectional z-score. Momentum = 1D minus average daily pace of 1W.
+            </p>
           </div>
 
-          {/* Best Pairs */}
           <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] p-4">
-            <h3 className="font-bold text-sm text-[var(--gold)] mb-3">⚡ BEST PAIRS RIGHT NOW</h3>
-            <div className="space-y-2">
-              {bestPairs.map((bp, i) => {
-                const price = prices[bp.pair] || prices[`${bp.pair.slice(3)}${bp.pair.slice(0,3)}`]
-                return (
-                  <div key={i} className="p-3 rounded-lg border border-[rgba(212,175,55,0.15)] bg-black/30">
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-bold text-white text-sm">{bp.pair}</span>
-                      <div className="flex items-center gap-2">
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded ${bp.direction === 'BUY' ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
-                          {bp.direction}
-                        </span>
-                        <span className="text-xs text-[var(--gold)] font-bold">{bp.score}/10</span>
-                      </div>
-                    </div>
-                    <div className="text-[10px] text-gray-500">{bp.reason}</div>
-                    {price && price > 0 && (
-                      <div className="text-xs font-mono text-[var(--gold)] mt-1">{formatPriceForSymbol(bp.pair, price)}</div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-
-          {/* AI Commentary */}
-          <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] overflow-hidden flex-1">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-[rgba(212,175,55,0.1)] bg-black/40">
-              <div className="flex items-center gap-2">
-                <Brain className="w-4 h-4 text-[var(--gold)]" />
-                <span className="font-bold text-sm text-white">AI COMMENTARY</span>
-              </div>
-              <button
-                onClick={handleCommentary}
-                disabled={loadingCommentary}
-                className="bg-[var(--gold)] text-black px-3 py-1 rounded text-xs font-bold hover:bg-yellow-400 transition-colors disabled:opacity-50 flex items-center gap-1"
-              >
-                <RefreshCcw className={`w-3 h-3 ${loadingCommentary ? 'animate-spin' : ''}`} />
-                {loadingCommentary ? 'Analyzing...' : 'Analyze'}
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-bold text-sm text-[var(--gold)] flex items-center gap-2"><Brain className="w-4 h-4" /> AI CONFLUENCE READ</h3>
+              <button onClick={handleCommentary} disabled={loadingCommentary || !data}
+                className="px-3 py-1.5 rounded-lg bg-[rgba(212,175,55,0.18)] border border-[rgba(212,175,55,0.4)] text-[var(--gold)] text-xs font-black disabled:opacity-40">
+                {loadingCommentary ? 'Analyzing…' : 'Analyze'}
               </button>
             </div>
-            <div className="p-4 min-h-[120px]">
-              {loadingCommentary && (
-                <div className="flex items-center gap-2 text-gray-500 text-sm">
-                  <div className="w-4 h-4 border border-[rgba(212,175,55,0.3)] border-t-[var(--gold)] rounded-full animate-spin" />
-                  Analyzing currency strengths...
+            {commentary
+              ? <div className="prose prose-invert prose-sm max-w-none text-gray-300"><ReactMarkdown>{commentary}</ReactMarkdown></div>
+              : <p className="text-xs text-gray-600">AI reads the real strength + confluence numbers above — no invented data.</p>}
+          </div>
+
+          <div className="border border-[rgba(212,175,55,0.2)] rounded-xl bg-[hsl(var(--card))] p-4">
+            <h3 className="font-bold text-sm text-[var(--gold)] mb-3">🥇 KEY MARKETS</h3>
+            <div className="space-y-2">
+              {[['XAUUSD', 'Gold'], ['XAGUSD', 'Silver'], ['USOIL', 'WTI Oil'], ['DXY', 'DXY Index'], ['VIX', 'VIX'], ['NAS100', 'NASDAQ']].map(([sym, label]) => (
+                <div key={sym} className="flex items-center gap-3 p-2 rounded-lg bg-black/30 border border-[rgba(212,175,55,0.08)]">
+                  <div className="flex-1"><div className="text-xs font-bold text-white">{label}</div><div className="text-[10px] text-gray-500">{sym}</div></div>
+                  <div className="font-mono text-sm font-bold text-[var(--gold)]">{prices[sym] ? formatPriceForSymbol(sym, prices[sym]) : '—'}</div>
                 </div>
-              )}
-              {commentary && !loadingCommentary && (
-                <div className="prose prose-invert prose-sm max-w-none prose-headings:text-[var(--gold)] prose-strong:text-white text-xs">
-                  <ReactMarkdown>{commentary}</ReactMarkdown>
-                </div>
-              )}
-              {!commentary && !loadingCommentary && (
-                <div className="text-gray-600 text-sm text-center py-4">
-                  Click Analyze for AI currency strength commentary
-                </div>
-              )}
+              ))}
             </div>
           </div>
         </div>

@@ -220,6 +220,93 @@ router.get("/calendar-nextweek", async (_req, res) => {
   }
 });
 
+
+// ── Currency strength from real Yahoo daily closes (28 crosses) ─────────────
+// Strength = mean signed log-return across every cross containing the
+// currency (base +, quote -), per horizon. No price-level thresholds.
+let strengthCache: { data: any; timestamp: number } | null = null;
+const STRENGTH_TTL = 5 * 60 * 1000;
+const STRENGTH_CURRENCIES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+const STRENGTH_PAIRS = [
+  "EURUSD","GBPUSD","USDJPY","USDCHF","AUDUSD","NZDUSD","USDCAD",
+  "EURGBP","EURJPY","GBPJPY","AUDJPY","EURCHF","GBPCHF","AUDCAD","AUDNZD",
+  "NZDCAD","CHFJPY","EURAUD","EURNZD","EURCAD","GBPAUD","GBPNZD","GBPCAD",
+  "AUDCHF","NZDCHF","CADCHF","NZDJPY","CADJPY",
+];
+
+async function fetchDailyCloses(pair: string): Promise<number[]> {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair + "=X")}?range=3mo&interval=1d`;
+  const resp = await fetch(url, { headers: { "User-Agent": BROWSER_UA, Accept: "application/json" }, signal: AbortSignal.timeout(12000) });
+  if (!resp.ok) throw new Error(`Yahoo ${resp.status} ${pair}`);
+  const json = (await resp.json()) as any;
+  const closes = json?.chart?.result?.[0]?.indicators?.quote?.[0]?.close ?? [];
+  return closes.filter((v: any) => typeof v === "number" && v > 0);
+}
+
+router.get("/currency-strength", async (req, res) => {
+  try {
+    if (req.query.force !== "true" && strengthCache && Date.now() - strengthCache.timestamp < STRENGTH_TTL) {
+      res.json({ ...strengthCache.data, cached: true });
+      return;
+    }
+    const settled = await Promise.allSettled(STRENGTH_PAIRS.map(async pair => ({ pair, closes: await fetchDailyCloses(pair) })));
+    const series = settled.flatMap(r => (r.status === "fulfilled" && r.value.closes.length > 22 ? [r.value] : []));
+    if (series.length < 7) throw new Error(`Only ${series.length}/28 crosses available`);
+    const horizons = { d1: 1, w1: 5, m1: 21 } as const;
+    const pairReturns: Record<string, Record<keyof typeof horizons, number>> = {};
+    const totals: Record<string, Record<keyof typeof horizons, { sum: number; count: number }>> = {};
+    for (const c of STRENGTH_CURRENCIES) totals[c] = { d1: { sum: 0, count: 0 }, w1: { sum: 0, count: 0 }, m1: { sum: 0, count: 0 } };
+    for (const { pair, closes } of series) {
+      const base = pair.slice(0, 3); const quote = pair.slice(3);
+      pairReturns[pair] = { d1: 0, w1: 0, m1: 0 };
+      for (const [key, days] of Object.entries(horizons) as [keyof typeof horizons, number][]) {
+        const now = closes[closes.length - 1]!;
+        const then = closes[closes.length - 1 - days]!;
+        const ret = Math.log(now / then) * 100; // % log return
+        pairReturns[pair][key] = Math.round(ret * 1000) / 1000;
+        totals[base]![key].sum += ret; totals[base]![key].count += 1;
+        totals[quote]![key].sum -= ret; totals[quote]![key].count += 1;
+      }
+    }
+    const currencies = STRENGTH_CURRENCIES.map(code => {
+      const raw = {
+        d1: totals[code]!.d1.sum / Math.max(1, totals[code]!.d1.count),
+        w1: totals[code]!.w1.sum / Math.max(1, totals[code]!.w1.count),
+        m1: totals[code]!.m1.sum / Math.max(1, totals[code]!.m1.count),
+      };
+      return { code, ...Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Math.round(v * 1000) / 1000])) };
+    });
+    // 0-100 score per horizon: tanh squash of cross-sectional z-score.
+    for (const key of Object.keys(horizons) as (keyof typeof horizons)[]) {
+      const vals = currencies.map(c => (c as any)[key] as number);
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length) || 1;
+      for (const c of currencies) (c as any)[`${key}Score`] = Math.round(50 + 50 * Math.tanh(((c as any)[key] - mean) / (1.4 * sd)));
+    }
+    // Pair confluence: strength differential aligned across horizons.
+    const byCode = Object.fromEntries(currencies.map(c => [c.code, c]));
+    const confluence = series.map(({ pair }) => {
+      const base = byCode[pair.slice(0, 3)] as any; const quote = byCode[pair.slice(3)] as any;
+      const diffs = { d1: base.d1 - quote.d1, w1: base.w1 - quote.w1, m1: base.m1 - quote.m1 };
+      const aligned = [diffs.d1, diffs.w1, diffs.m1].filter(v => Math.sign(v) === Math.sign(diffs.w1) && v !== 0).length;
+      const score = Math.round(Math.min(100, Math.abs(diffs.w1) * 14 + Math.abs(diffs.d1) * 10 + aligned * 9) * 10) / 10;
+      return { pair, direction: diffs.w1 >= 0 ? "BUY" : "SELL", score, alignment: aligned, diffs: Object.fromEntries(Object.entries(diffs).map(([k, v]) => [k, Math.round(v * 1000) / 1000])), returns: pairReturns[pair] };
+    }).sort((a, b) => b.score - a.score);
+    const data = {
+      source: "Yahoo Finance daily closes",
+      pairsUsed: series.length,
+      fetchedAt: new Date().toISOString(),
+      currencies: currencies.sort((a: any, b: any) => b.w1 - a.w1),
+      pairReturns,
+      confluence: confluence.slice(0, 10),
+    };
+    strengthCache = { data, timestamp: Date.now() };
+    res.json({ ...data, cached: false });
+  } catch (err: any) {
+    res.status(502).json({ error: err.message || "Currency strength unavailable" });
+  }
+});
+
 router.get("/sentiment", async (req, res) => {
   const pair = (req.query.pair as string) || "EURUSD";
   try {
@@ -559,7 +646,7 @@ Rules:
         method: "POST",
         headers: { Authorization: `Bearer ${groqKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
+          model: "openai/gpt-oss-120b",
           max_tokens: 256,
           messages: [{
             role: "user",

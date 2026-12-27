@@ -40,7 +40,7 @@ function getProvider(req: Request): AIProvider | null {
     type: "openai-compat",
     baseUrl: "https://api.groq.com/openai/v1",
     apiKey: groqKey,
-    model: "llama-3.3-70b-versatile",
+    model: "openai/gpt-oss-120b",
   };
 
   // Priority 4 — User's own Anthropic key
@@ -76,7 +76,7 @@ function getProvider(req: Request): AIProvider | null {
     type: "openai-compat",
     baseUrl: "https://api.groq.com/openai/v1",
     apiKey: serverGroqKey,
-    model: "llama-3.1-8b-instant",
+    model: "openai/gpt-oss-20b",
   };
 
   return null;
@@ -84,8 +84,8 @@ function getProvider(req: Request): AIProvider | null {
 
 // Groq model fallback chain for rate limit handling
 const GROQ_MODELS = [
-  "llama-3.3-70b-versatile",
-  "llama-3.1-8b-instant",
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
 ];
 
 // ── OpenAI-compatible streaming helper ───────────────────────────────────────
@@ -199,7 +199,7 @@ async function callGroqWithFallback(
       if (!response.ok) {
         const err = (await response.json().catch(() => ({}))) as any;
         const errMsg = err.error?.message || `API error ${response.status}`;
-        if (response.status === 429 || errMsg.toLowerCase().includes("rate limit") || errMsg.toLowerCase().includes("tpd")) {
+        if (response.status === 429 || response.status === 404 || /rate limit|tpd|does not exist|not found|no access/i.test(errMsg)) {
           continue; // try next model
         }
         throw new Error(errMsg);
@@ -208,7 +208,7 @@ async function callGroqWithFallback(
       const text = data.choices?.[0]?.message?.content || "";
       if (text) return text;
     } catch (e: any) {
-      if (isRateLimitError(e) || e.message?.includes("tpd") || e.message?.includes("tpm")) {
+      if (isRateLimitError(e) || e.message?.includes("tpd") || e.message?.includes("tpm") || /does not exist|not found|no access/i.test(e.message || "")) {
         continue; // try next model
       }
       throw e;
@@ -286,7 +286,7 @@ async function* streamWithProvider(
           yield* streamOpenAICompat({ ...provider, model }, [{ role: "system", content: system }, ...messages]);
           return;
         } catch (e: any) {
-          if (isRateLimitError(e) || (e.message || "").includes("tpd")) continue;
+          if (isRateLimitError(e) || (e.message || "").includes("tpd") || /does not exist|not found|no access/i.test(e.message || "")) continue;
           throw e;
         }
       }

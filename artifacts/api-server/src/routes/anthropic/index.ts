@@ -47,7 +47,7 @@ function getProvider(req: Request): AIProvider | null {
     type: "openai-compat",
     baseUrl: "https://api.groq.com/openai/v1",
     apiKey: groqKey,
-    model: "llama-3.3-70b-versatile",
+    model: "openai/gpt-oss-120b",
     name: "Groq (Llama 3.3 70B)",
   };
 
@@ -87,7 +87,7 @@ function getProvider(req: Request): AIProvider | null {
     type: "openai-compat",
     baseUrl: "https://api.groq.com/openai/v1",
     apiKey: serverGroqKey,
-    model: "llama-3.3-70b-versatile",
+    model: "openai/gpt-oss-120b",
     name: "Groq (Llama 3.3 70B)",
   };
 
@@ -105,8 +105,8 @@ function isRateLimitError(e: any): boolean {
 }
 
 const GROQ_MODELS_CHAT = [
-  "llama-3.3-70b-versatile",
-  "llama-3.1-8b-instant",
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
 ];
 
 async function* streamGroqWithFallback(
@@ -124,7 +124,7 @@ async function* streamGroqWithFallback(
       if (!response.ok) {
         const err = (await response.json().catch(() => ({}))) as any;
         const errMsg = err.error?.message || `API error ${response.status}`;
-        if (response.status === 429 || errMsg.toLowerCase().includes("rate limit") || errMsg.toLowerCase().includes("tpd")) continue;
+        if (response.status === 429 || response.status === 404 || /rate limit|tpd|does not exist|not found|no access/i.test(errMsg)) continue;
         throw new Error(errMsg);
       }
       const body = response.body as unknown as AsyncIterable<Uint8Array>;
@@ -146,7 +146,7 @@ async function* streamGroqWithFallback(
       }
       if (gotContent) return;
     } catch (e: any) {
-      if (isRateLimitError(e) || (e.message || "").includes("tpd")) continue;
+      if (isRateLimitError(e) || (e.message || "").includes("tpd") || /does not exist|not found|no access/i.test(e.message || "")) continue;
       throw e;
     }
   }

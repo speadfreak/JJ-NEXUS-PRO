@@ -132,21 +132,30 @@ async function callGroqDirect(prompt: string, livePrice?: number, pair?: string)
     getToday(),
     livePrice && pair ? `${pair} = ${livePrice.toFixed(livePrice > 500 ? 2 : pair?.includes('JPY') ? 3 : 5)}` : undefined
   )
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
-    body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: prompt }
-      ],
-      max_tokens: 4000, temperature: 0.15
+  let lastError = ''
+  for (const model of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: prompt }
+        ],
+        max_tokens: 4000, temperature: 0.15
+      })
     })
-  })
-  if (!res.ok) throw new Error(`Groq ${res.status}`)
-  const data = await res.json()
-  return data.choices?.[0]?.message?.content || ''
+    if (res.ok) {
+      const data = await res.json()
+      const text = data.choices?.[0]?.message?.content || ''
+      if (text) return text
+    }
+    const err = await res.json().catch(() => ({})) as any
+    lastError = err.error?.message || `Groq ${res.status}`
+    if (!/does not exist|not found|no access|rate limit/i.test(lastError) && res.status !== 429 && res.status !== 404) break
+  }
+  throw new Error(lastError || 'Groq unavailable')
 }
 
 // ── Fallback: GitHub Models ───────────────────────────────────────────────────
