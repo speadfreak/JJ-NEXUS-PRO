@@ -5,7 +5,7 @@ import {
   Minus, Zap, BarChart2, Target, Activity, ChevronDown, Download,
   MessageSquare, Plus, Trash2, Clock, Cpu, Layers, CheckCircle, Globe,
   Sparkles, Radar, Eye, AlertTriangle, ChevronRight, Newspaper,
-  CalendarDays, Flame, Signal, Lock, Unlock, ScanLine
+  CalendarDays, Flame, Signal, Lock, Unlock, ScanLine, Share2, Copy, Maximize2, GripVertical
 } from 'lucide-react';
 import { exportAnalysisPDF } from '@/utils/pdfExport';
 import TradingViewAdvancedChart from '@/components/common/TradingViewAdvancedChart';
@@ -156,6 +156,12 @@ export default function AlchemistAI() {
   const [confluenceCtx, setConfluenceCtx] = useState<ConfluenceContext | null>(null);
   const [msnr, setMsnr] = useState<MsnrAnalysis | null>(null);
   const [panelWidth, setPanelWidth] = useState<'normal' | 'wide' | 'full'>('normal');
+  const [panelPx, setPanelPx] = useState<number>(() => {
+    const saved = typeof window !== 'undefined' ? Number(localStorage.getItem('jjnexus_alchemist_panel_px')) : 0;
+    return saved >= 320 && saved <= 1100 ? saved : 420;
+  });
+  const [sharedLabel, setSharedLabel] = useState('');
+  const panelDragRef = useRef<{ startX: number; startPx: number } | null>(null);
   const [selectedDate] = useState(new Date().toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric' }));
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -376,6 +382,41 @@ export default function AlchemistAI() {
   };
 
   // ── Chat ────────────────────────────────────────────────────────────────────
+  const shareText = async (title: string, text: string) => {
+    const payload = `${title}\n${pair} ${timeframe}${livePrice > 0 ? ` · ${formatPriceForSymbol(pair, livePrice)}` : ''} · ${new Date().toLocaleString()}\n\n${text}\n\n— JJ NEXUS PRO · Alchemist AI`;
+    try {
+      if (navigator.share) { await navigator.share({ title, text: payload }); setSharedLabel('Shared ✓'); }
+      else { await navigator.clipboard.writeText(payload); setSharedLabel('Copied ✓'); }
+    } catch {
+      try { await navigator.clipboard.writeText(payload); setSharedLabel('Copied ✓'); } catch { setSharedLabel('Share failed'); }
+    }
+    window.setTimeout(() => setSharedLabel(''), 2200);
+  };
+  const downloadText = (name: string, text: string) => {
+    const blob = new Blob([text], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    URL.revokeObjectURL(url);
+  };
+  const startPanelDrag = (e: React.PointerEvent) => {
+    panelDragRef.current = { startX: e.clientX, startPx: panelPx };
+    const move = (ev: PointerEvent) => {
+      if (!panelDragRef.current) return;
+      const next = Math.max(320, Math.min(1100, panelDragRef.current.startPx + (panelDragRef.current.startX - ev.clientX)));
+      setPanelPx(next);
+      localStorage.setItem('jjnexus_alchemist_panel_px', String(next));
+    };
+    const up = () => { panelDragRef.current = null; window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const setPanelPreset = (preset: 'normal' | 'wide' | 'full') => {
+    setPanelWidth(preset);
+    if (preset === 'normal') setPanelPx(420);
+    if (preset === 'wide') setPanelPx(680);
+  };
+
   const liveContextBlock = () => [
     confluenceCtx ? confluenceCtx.brief(pair) : 'Fundamental confluence data still loading — do not invent it.',
     msnr ? msnr.brief : 'MSNR engine data still loading — do not invent levels.',
@@ -597,10 +638,10 @@ export default function AlchemistAI() {
       </div>
 
       {/* ── MAIN CONTENT ──────────────────────────────────────────────────── */}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-col lg:flex-row flex-1 overflow-y-auto lg:overflow-hidden">
 
         {/* LEFT: Chart */}
-        <div className="flex-1 min-w-0 relative">
+        <div className={`flex-1 min-w-0 relative h-[42vh] lg:h-auto shrink-0 lg:shrink ${panelWidth === 'full' ? 'hidden lg:hidden' : ''}`}>
           <TradingViewAdvancedChart symbol={pair} interval={timeframe} showSideToolbar={true} className="w-full h-full" />
 
           {/* Floating key levels overlay */}
@@ -640,8 +681,15 @@ export default function AlchemistAI() {
         </div>
 
         {/* RIGHT: AI Panel */}
-        <div className={`${panelWidth === 'full' ? 'flex-1' : panelWidth === 'wide' ? 'w-[560px]' : 'w-[360px]'} shrink-0 flex flex-col border-l border-[rgba(212,175,55,0.15)] relative transition-all duration-500`} 
-          style={{ background: 'linear-gradient(180deg, rgba(8,6,2,0.98) 0%, rgba(6,5,2,1) 100%)' }}>
+        <div className="w-full lg:w-[var(--panel-w)] lg:shrink-0 flex-1 lg:flex-none flex flex-col border-t lg:border-t-0 lg:border-l border-[rgba(212,175,55,0.15)] relative min-h-[60vh] lg:min-h-0"
+          style={{ background: 'linear-gradient(180deg, rgba(8,6,2,0.98) 0%, rgba(6,5,2,1) 100%)', ['--panel-w' as any]: panelWidth === 'full' ? '100%' : `${panelPx}px` }}>
+          {/* Drag to resize (desktop) */}
+          <div onPointerDown={startPanelDrag} title="Drag to resize panel"
+            className="hidden lg:flex absolute left-0 top-0 bottom-0 w-3 -translate-x-1/2 z-30 cursor-col-resize items-center justify-center group touch-none">
+            <div className="flex flex-col items-center gap-1 rounded-full border border-[rgba(212,175,55,0.35)] bg-black/80 px-0.5 py-2 opacity-60 group-hover:opacity-100 group-hover:border-[var(--gold)] transition-all">
+              <GripVertical className="w-3 h-3 text-[var(--gold)]" />
+            </div>
+          </div>
 
           {/* Confluence strip */}
           <div className="shrink-0 border-b border-[rgba(212,175,55,0.1)] overflow-y-auto max-h-[200px] custom-scrollbar">
@@ -666,6 +714,11 @@ export default function AlchemistAI() {
                 <button onClick={runConfluence} disabled={isConfluenceLoading} className="p-1.5 rounded hover:bg-[rgba(212,175,55,0.1)] transition-colors shrink-0 disabled:opacity-40">
                   <RefreshCcw className={`w-3 h-3 text-[var(--gold)] ${isConfluenceLoading ? 'animate-spin' : ''}`} />
                 </button>
+                <button onClick={() => shareText(`Alchemist Confluence ${pair}`, `${confluenceData?.bias ?? ''} score ${score}/100. ${confluenceData?.summary ?? ''}\n\n${liveContextBlock()}`)}
+                  title="Share confluence" className="p-1.5 rounded hover:bg-[rgba(212,175,55,0.1)] transition-colors shrink-0">
+                  <Share2 className="w-3 h-3 text-[var(--gold)]" />
+                </button>
+                {sharedLabel && <span className="text-[9px] font-bold text-emerald-400 shrink-0">{sharedLabel}</span>}
               </div>
 
               {/* Factor bars */}
@@ -679,7 +732,15 @@ export default function AlchemistAI() {
                     { key: 'momentum', label: 'Momentum' },
                     { key: 'fundamentals', label: 'Fundamentals' },
                   ].map(f => {
-                    const v = confluenceData.factors[f.key] ?? 0;
+                    const realFactors: Record<string, number | undefined> = {
+                      structure: msnr ? Math.round(50 + msnr.score / 2) : undefined,
+                      momentum: confluenceCtx ? Math.round(50 + confluenceCtx.pairBias(pair).score / 2) : undefined,
+                      fundamentals: confluenceCtx ? Math.round(50 + confluenceCtx.pairBias(pair).score / 2) : undefined,
+                      liquidity: msnr?.nearestSupport && msnr?.nearestResistance ? Math.round((msnr.nearestSupport.strength + msnr.nearestResistance.strength) / 2) : undefined,
+                      orderBlocks: msnr?.levels.length ? Math.round(Math.max(...msnr.levels.map(l => l.strength))) : undefined,
+                      fvg: msnr ? (msnr.pattern !== 'NONE' ? 78 : 46) : undefined,
+                    };
+                    const v = Math.max(0, Math.min(100, realFactors[f.key] ?? confluenceData.factors[f.key] ?? 0));
                     const bc = v >= 70 ? 'bg-green-500' : v >= 50 ? 'bg-[var(--gold)]' : 'bg-red-500';
                     return (
                       <div key={f.key}>
@@ -731,8 +792,16 @@ export default function AlchemistAI() {
                       className="mb-3 p-3 rounded-xl border border-[rgba(212,175,55,0.25)] bg-gradient-to-br from-[rgba(212,175,55,0.08)] to-transparent">
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="text-[9px] text-[var(--gold)] uppercase tracking-widest font-black">🇲🇾 MSNR Engine · {msnr.candles} candles</span>
-                        <span className={`text-[9px] font-black px-2 py-0.5 rounded ${msnr.bias === 'BULLISH' ? 'bg-green-500/20 text-green-400' : msnr.bias === 'BEARISH' ? 'bg-red-500/20 text-red-400' : 'bg-yellow-500/20 text-yellow-400'}`}>
-                          {msnr.trend} · {msnr.pattern} · {msnr.score}
+                        <span className="flex items-center gap-1.5">
+                          <span className={`text-[9px] font-black px-2 py-0.5 rounded ${msnr.bias === 'BULLISH' ? 'bg-green-500/20 text-green-400' : msnr.bias === 'BEARISH' ? 'bg-red-500/20 text-red-400' : 'bg-yellow-500/20 text-yellow-400'}`}>
+                            {msnr.trend} · {msnr.pattern} · {msnr.score}
+                          </span>
+                          <button onClick={() => shareText(`MSNR ${pair} ${timeframe}`, `${msnr.storyline}\n\n${msnr.brief}`)} title="Share MSNR analysis" className="p-1 rounded border border-[rgba(212,175,55,0.35)] text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
+                            <Share2 className="w-3 h-3" />
+                          </button>
+                          <button onClick={() => downloadText(`msnr-${pair}-${timeframe}.md`, msnr.brief)} title="Download MSNR brief" className="p-1 rounded border border-[rgba(212,175,55,0.35)] text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
+                            <Download className="w-3 h-3" />
+                          </button>
                         </span>
                       </div>
                       <p className="text-[11px] text-gray-300 leading-relaxed">{msnr.storyline}</p>
@@ -773,7 +842,7 @@ export default function AlchemistAI() {
                   {analysisText && (
                     <>
                       {/* Trade idea quick panel */}
-                      {confluenceData?.tradeIdea && confluenceData.tradeIdea.entry !== '—' && (
+                      {confluenceData?.tradeIdea && confluenceData.tradeIdea.entry && !['—', 'N/A', '-'].includes(String(confluenceData.tradeIdea.entry).trim()) && (
                         <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }}
                           className="mb-3 p-3 rounded-xl border border-[rgba(212,175,55,0.2)] bg-[rgba(212,175,55,0.04)]">
                           <div className="flex items-center justify-between mb-2">
@@ -798,6 +867,15 @@ export default function AlchemistAI() {
                         </motion.div>
                       )}
 
+                      <div className="mb-2 flex gap-1.5">
+                        <button onClick={() => shareText(`Alchemist Analysis ${pair} ${timeframe}`, analysisText)} className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[rgba(212,175,55,0.35)] text-[10px] font-black text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
+                          <Share2 className="w-3 h-3" /> Share analysis
+                        </button>
+                        <button onClick={() => downloadText(`alchemist-analysis-${pair}-${timeframe}.md`, analysisText)} className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/10 text-[10px] font-bold text-gray-400 hover:text-white">
+                          <Download className="w-3 h-3" /> Download .md
+                        </button>
+                        {sharedLabel && <span className="self-center text-[10px] font-bold text-emerald-400">{sharedLabel}</span>}
+                      </div>
                       <div className="prose prose-invert prose-sm max-w-none text-gray-300 leading-relaxed
                         prose-headings:text-[var(--gold)] prose-headings:font-bold prose-headings:text-xs prose-headings:tracking-wide
                         prose-strong:text-white prose-code:text-[var(--gold)] prose-hr:border-[rgba(212,175,55,0.15)]">
@@ -873,7 +951,7 @@ export default function AlchemistAI() {
                       </div>
                       <div className="flex rounded border border-white/10 overflow-hidden">
                         {(['normal', 'wide', 'full'] as const).map(w => (
-                          <button key={w} onClick={() => setPanelWidth(w)} title={`Chat width: ${w}`}
+                          <button key={w} onClick={() => setPanelPreset(w)} title={`Chat width: ${w}`}
                             className={`px-1.5 py-1 text-[9px] font-bold ${panelWidth === w ? 'bg-[rgba(212,175,55,0.25)] text-[var(--gold)]' : 'text-gray-600 hover:text-white'}`}>
                             {w === 'normal' ? 'S' : w === 'wide' ? 'L' : 'XL'}
                           </button>
@@ -908,15 +986,27 @@ export default function AlchemistAI() {
                   <div className="flex-1 overflow-y-auto p-3 space-y-2.5 custom-scrollbar">
                     {chatMessages.map(msg => (
                       <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                        <div className={`max-w-[88%] rounded-xl p-2.5 text-xs leading-relaxed ${
+                        <div className={`max-w-[92%] sm:max-w-[85%] rounded-xl p-2.5 sm:p-3 text-xs leading-relaxed ${
                           msg.role === 'user'
                             ? 'bg-gradient-to-br from-[#d4af37] to-[#b8962e] text-black rounded-tr-none font-medium'
                             : 'bg-[rgba(212,175,55,0.06)] border border-[rgba(212,175,55,0.12)] text-gray-200 rounded-tl-none'
                         }`}>
                           {msg.role === 'assistant' ? (
-                            <div className="prose prose-invert prose-xs max-w-none prose-headings:text-[var(--gold)] prose-headings:text-xs prose-strong:text-white">
-                              <ReactMarkdown>{msg.content || (isChatStreaming ? '▌' : '')}</ReactMarkdown>
-                            </div>
+                            <>
+                              <div className="prose prose-invert prose-xs sm:prose-sm max-w-none prose-headings:text-[var(--gold)] prose-headings:text-xs prose-strong:text-white">
+                                <ReactMarkdown>{msg.content || (isChatStreaming ? '▌' : '')}</ReactMarkdown>
+                              </div>
+                              {msg.content && (
+                                <div className="mt-2 flex gap-1.5">
+                                  <button onClick={() => shareText(`Alchemist AI ${pair}`, msg.content)} className="flex items-center gap-1 px-2 py-1 rounded border border-[rgba(212,175,55,0.3)] text-[9px] font-bold text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
+                                    <Share2 className="w-3 h-3" /> Share
+                                  </button>
+                                  <button onClick={() => downloadText(`alchemist-${pair}-${Date.now()}.md`, msg.content)} className="flex items-center gap-1 px-2 py-1 rounded border border-white/10 text-[9px] font-bold text-gray-400 hover:text-white">
+                                    <Download className="w-3 h-3" /> Save
+                                  </button>
+                                </div>
+                              )}
+                            </>
                           ) : msg.content}
                         </div>
                       </div>
@@ -927,7 +1017,7 @@ export default function AlchemistAI() {
                   <form ref={chatFormRef} onSubmit={handleSendChat} className="p-3 border-t border-[rgba(212,175,55,0.1)] flex gap-2 shrink-0">
                     <input type="text" value={chatInput} onChange={e => setChatInput(e.target.value)}
                       placeholder="Ask Alchemist anything..." disabled={isChatStreaming}
-                      className="flex-1 bg-black/60 border border-gray-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[rgba(212,175,55,0.5)] transition-colors disabled:opacity-50 placeholder-gray-700" />
+                      className="flex-1 min-w-0 bg-black/60 border border-gray-800 rounded-xl px-3 py-2.5 text-sm sm:text-xs text-white focus:outline-none focus:border-[rgba(212,175,55,0.5)] transition-colors disabled:opacity-50 placeholder-gray-700" />
                     <button type="submit" disabled={isChatStreaming || !chatInput.trim() || !conversationId}
                       className="w-8 h-8 rounded-xl bg-[var(--gold)] flex items-center justify-center hover:bg-yellow-400 disabled:opacity-40 transition-all">
                       <Send className="w-3.5 h-3.5 text-black" />
