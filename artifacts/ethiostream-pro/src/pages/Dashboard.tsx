@@ -4,13 +4,15 @@ import {
   TrendingUp, TrendingDown, Activity, Radio, Target, ShieldAlert,
   Clock, Brain, RefreshCcw, Camera, Monitor, Newspaper, ExternalLink,
   ChevronLeft, ChevronRight, Zap, X, AlertTriangle, ArrowUp, ArrowDown, Minus,
-  Crosshair, Globe, Cpu, ScanLine, Scan, ShieldCheck, Flame, BarChart2, Waves,
+  Crosshair, Globe, Cpu, ScanLine, Scan, ShieldCheck, Flame, BarChart2, Waves, Share2,
 } from 'lucide-react';
 import { MARKET_SESSIONS } from '@/lib/mockData';
 import TradingViewAdvancedChart from '@/components/common/TradingViewAdvancedChart';
 import ChartSymbolSwitcher from '@/components/common/ChartSymbolSwitcher';
 import { useCamera } from '@/context/CameraContext';
 import { useLivePrices, formatPriceForSymbol } from '@/utils/priceEngine';
+import { loadConfluenceContext, type ConfluenceContext } from '@/utils/confluenceContext';
+import { analyzeMsnr, type MsnrAnalysis } from '@/utils/msnrEngine';
 
 interface NewsItem {
   title: string;
@@ -752,6 +754,10 @@ export default function Dashboard() {
   const [threatLevel, setThreatLevel] = useState<'CRITICAL' | 'HIGH' | 'ELEVATED' | 'NORMAL'>('NORMAL');
   const [scanPhase, setScanPhase] = useState(0); // 0=idle 1=scanning 2=done
   const priceSnapshotRef = useRef<Record<string, number>>({});
+  const [confluenceCtx, setConfluenceCtx] = useState<ConfluenceContext | null>(null);
+  const [dashMsnr, setDashMsnr] = useState<MsnrAnalysis | null>(null);
+  const [engineUpdatedAt, setEngineUpdatedAt] = useState<Date | null>(null);
+  const [dashShared, setDashShared] = useState('');
   const factorsInitRef = useRef(false);
 
   const [journalStats, setJournalStats] = useState<JournalStats | null>(null);
@@ -775,62 +781,81 @@ export default function Dashboard() {
     return 'No signal';
   };
 
-  // ── Snapshot prices on first load, compute hot signals live ──────────────
-  useEffect(() => {
-    const ALL_PAIRS = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCHF', 'USDCAD', 'NZDUSD'];
-    // Capture snapshot once prices arrive
-    ALL_PAIRS.forEach(p => {
-      if (prices[p] && !priceSnapshotRef.current[p]) {
-        priceSnapshotRef.current[p] = prices[p];
-      }
-    });
-    // Compute live hot signals from snapshot delta
-    const signals: HotSignal[] = ALL_PAIRS
-      .filter(p => prices[p] && priceSnapshotRef.current[p])
-      .map(p => {
-        const snap = priceSnapshotRef.current[p]!;
-        const curr = prices[p];
-        const delta = (curr - snap) / snap;
-        const pct = Math.abs(delta) * 100;
-        const dir: 'LONG' | 'SHORT' = delta >= 0 ? 'LONG' : 'SHORT';
-        const conviction: 'HIGH' | 'MED' | 'LOW' = pct > 0.15 ? 'HIGH' : pct > 0.05 ? 'MED' : 'LOW';
-        return { pair: p, dir, conviction, price: formatPriceForSymbol(p, curr), changePct: delta * 100 };
-      })
-      .sort((a, b) => Math.abs(b.changePct) - Math.abs(a.changePct))
-      .slice(0, 3);
-    if (signals.length > 0) setHotSignals(signals);
-  }, [prices]);
-
-  // ── Initialise factors once on mount ──────────────────────────────────────
-  useEffect(() => {
-    if (factorsInitRef.current) return;
-    factorsInitRef.current = true;
-    const sessionScore = getSessionPower();
-    // Try to read COT cache score
-    let cotScore = 50;
-    try {
-      const raw = localStorage.getItem('jjnexus_cot_research_XAUUSD');
-      if (raw) {
-        const { data } = JSON.parse(raw);
-        if (data?.[0]?.commercialIndex26 !== undefined) {
-          cotScore = Math.round(data[0].commercialIndex26 * 100);
-        }
-      }
-    } catch { /* ignore */ }
-    setFactors([
-      { label: 'Session Power',  score: sessionScore, icon: Globe,      color: '#3b82f6' },
-      { label: 'Price Momentum', score: 0,            icon: TrendingUp, color: '#22c55e' },
-      { label: 'Volatility Idx', score: 52,           icon: Activity,   color: '#a78bfa' },
-      { label: 'Trend Align',    score: 0,            icon: Target,     color: '#D4AF37' },
-      { label: 'COT Reading',    score: cotScore,     icon: BarChart2,  color: '#f97316' },
+  // ── Real confluence engine: fundamentals + MSNR + strength ─────────────
+  const loadRealEngine = useCallback(async (symbol: string) => {
+    const [ctx, msnr] = await Promise.all([
+      loadConfluenceContext().catch(() => null),
+      analyzeMsnr(symbol, 'H1').catch(() => null),
     ]);
+    if (ctx) setConfluenceCtx(ctx);
+    if (msnr) setDashMsnr(msnr);
+    const sessionScore = getSessionPower();
+    const pairFund = ctx?.pairBias(symbol);
+    const momentum = pairFund ? Math.round(50 + pairFund.score / 2) : 50;
+    const trend = msnr ? Math.round(50 + msnr.score / 2) : 50;
+    const zoneStrength = msnr?.levels.length ? Math.round(Math.max(...msnr.levels.map(l => l.strength))) : 50;
+    const vol = msnr?.nearestSupport && msnr?.nearestResistance
+      ? Math.max(15, Math.min(95, Math.round(35 + (Math.abs(msnr.nearestSupport.distancePct) + Math.abs(msnr.nearestResistance.distancePct)) * 90)))
+      : 50;
+    let cotScore = pairFund ? Math.round(50 + pairFund.score / 2) : 50;
+    try {
+      const raw = localStorage.getItem(`jjnexus_cot_research_${symbol}`);
+      if (raw) { const { data } = JSON.parse(raw); if (data?.[0]?.commercialIndex26 !== undefined) cotScore = Math.round(data[0].commercialIndex26 * 100); }
+    } catch { /* ignore */ }
+    const clamp = (v: number) => Math.max(0, Math.min(100, v));
+    setFactors([
+      { label: 'Session Power', score: sessionScore, icon: Globe, color: '#3b82f6' },
+      { label: 'Fundamental Momentum', score: clamp(momentum), icon: TrendingUp, color: '#22c55e' },
+      { label: 'MSNR Structure', score: clamp(trend), icon: Target, color: '#D4AF37' },
+      { label: 'Zone Strength', score: clamp(zoneStrength), icon: ShieldCheck, color: '#a78bfa' },
+      { label: 'Volatility Idx', score: clamp(vol), icon: Activity, color: '#f472b6' },
+      { label: 'COT / Fund Flow', score: clamp(cotScore), icon: BarChart2, color: '#f97316' },
+    ]);
+    // Directional conviction from signed factors (session/vol are intensity, not direction)
+    const signed = ((momentum - 50) + (trend - 50) + (cotScore - 50)) / 3;
+    const bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = signed >= 6 ? 'BULLISH' : signed <= -6 ? 'BEARISH' : 'NEUTRAL';
+    setConfluenceBias(bias);
+    setConfluenceScore(Math.round(Math.min(96, 50 + Math.abs(signed) * 1.6 + (sessionScore >= 80 ? 4 : 0))));
+    setThreatLevel(ctx?.upcomingHigh.some(e => e.hoursAway <= 4) ? 'HIGH' : ctx?.upcomingHigh.length ? 'ELEVATED' : 'NORMAL');
+    if (ctx) {
+      const codes = ctx.currencies.map(c => c.code);
+      const pairs: HotSignal[] = [];
+      for (const a of codes) for (const b of codes) {
+        if (a === b) continue;
+        const pb = ctx.pairBias(`${a}${b}`);
+        pairs.push({ pair: `${a}${b}`, dir: pb.score >= 0 ? 'LONG' : 'SHORT', conviction: Math.abs(pb.score) >= 45 ? 'HIGH' : Math.abs(pb.score) >= 25 ? 'MED' : 'LOW', price: `fund ${pb.score >= 0 ? '+' : ''}${pb.score}`, changePct: pb.score });
+      }
+      const seen = new Set<string>();
+      setHotSignals(pairs.sort((x, y) => Math.abs(y.changePct) - Math.abs(x.changePct)).filter(x => {
+        const key = [x.pair.slice(0, 3), x.pair.slice(3)].sort().join('');
+        if (seen.has(key)) return false; seen.add(key); return true;
+      }).slice(0, 3));
+    }
+    setEngineUpdatedAt(new Date());
+    return { ctx, msnr };
   }, []);
 
+  useEffect(() => { loadRealEngine(dashboardSymbol); }, [dashboardSymbol, loadRealEngine]);
+  useEffect(() => {
+    const id = setInterval(() => loadRealEngine(dashboardSymbol), 5 * 60_000);
+    return () => clearInterval(id);
+  }, [dashboardSymbol, loadRealEngine]);
+
+  const shareDashboard = async () => {
+    const text = `JJ NEXUS PRO — Dashboard Confluence\n${dashboardSymbol} ${confluenceBias} · score ${confluenceScore}/100\n${dashMsnr ? dashMsnr.storyline : ''}\n${confluenceCtx ? confluenceCtx.brief(dashboardSymbol) : ''}`;
+    try {
+      if (navigator.share) await navigator.share({ title: `JJ Nexus ${dashboardSymbol} Confluence`, text });
+      else await navigator.clipboard.writeText(text);
+      setDashShared('Shared ✓');
+    } catch { setDashShared(''); }
+    window.setTimeout(() => setDashShared(''), 2200);
+  };
+
   const defaultTexts = [
-    "Neural scan ready — initiate confluence sweep.",
-    "All systems nominal. Awaiting market pulse.",
-    "Monitoring institutional flow across major pairs.",
-    "Standing by. Press NEURAL SCAN to analyse.",
+    dashMsnr ? dashMsnr.storyline : "Loading MSNR structure from live candles…",
+    confluenceCtx ? `${dashboardSymbol} fundamental ${confluenceCtx.pairBias(dashboardSymbol).bias} (${confluenceCtx.pairBias(dashboardSymbol).score}). ${confluenceCtx.pairBias(dashboardSymbol).detail}` : "Loading fundamental confluence…",
+    confluenceCtx?.upcomingHigh[0] ? `Next HIGH risk: ${confluenceCtx.upcomingHigh[0].country} ${confluenceCtx.upcomingHigh[0].title} in ~${confluenceCtx.upcomingHigh[0].hoursAway}h.` : "No upcoming HIGH-impact events in the live calendar window.",
+    confluenceCtx?.headlines[0] ? `Headline: ${confluenceCtx.headlines[0]}` : "Loading live headlines…",
   ];
 
   useEffect(() => {
@@ -850,17 +875,6 @@ export default function Dashboard() {
     };
     fetchStats();
     const interval = setInterval(fetchStats, 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setConfluenceScore(prev => {
-        if (prev < 84) return prev + 1;
-        clearInterval(interval);
-        return 84;
-      });
-    }, 20);
     return () => clearInterval(interval);
   }, []);
 
@@ -891,9 +905,8 @@ export default function Dashboard() {
     setAnalysisText("");
     setConfluenceScore(0);
 
-    // Animate factors to scanning state
     const sessionScore = getSessionPower();
-    setFactors(prev => prev.map(f => ({ ...f, score: 0 })));
+    await loadRealEngine(dashboardSymbol);
 
     try {
       const livePrice = prices[dashboardSymbol] || prices["XAUUSD"] || 4720;
@@ -913,7 +926,7 @@ export default function Dashboard() {
 
       const data = await response.json();
 
-      const targetScore = data.score || 88;
+      const targetScore = typeof data.score === 'number' ? data.score : confluenceScore;
       const bias = (data.bias as 'BULLISH' | 'BEARISH' | 'NEUTRAL') || 'BULLISH';
       setConfluenceBias(bias);
 
@@ -927,7 +940,7 @@ export default function Dashboard() {
         const raw = localStorage.getItem(`jjnexus_cot_research_${dashboardSymbol}`);
         if (raw) { const { data: d } = JSON.parse(raw); if (d?.[0]?.commercialIndex26 !== undefined) cotScore = Math.round(d[0].commercialIndex26 * 100); }
       } catch { /* ignore */ }
-      const volScore = Math.min(100, Math.round(40 + Math.random() * 30 + (sessionScore > 80 ? 15 : 0)));
+      const volScore = factors.find(f => f.label === 'Volatility Idx')?.score ?? 50;
       const trendScore = Math.round(targetScore * (bias === 'BULLISH' ? 1 : bias === 'BEARISH' ? 0.9 : 0.5));
 
       // Set threat level
@@ -1027,13 +1040,41 @@ export default function Dashboard() {
           </div>
         </div>
 
+        {/* ── Live Confluence Command Strip ── */}
+        <div className="rounded-xl p-3 flex flex-col gap-2" style={{ border: '1px solid rgba(212,175,55,0.28)', background: 'linear-gradient(135deg, rgba(212,175,55,0.08), rgba(0,0,0,0.72))' }}>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-black text-[11px] tracking-widest text-[var(--gold)]">⚡ LIVE CONFLUENCE COMMAND</span>
+            {engineUpdatedAt && <span className="text-[9px] text-gray-600 font-mono">updated {engineUpdatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · auto 5m</span>}
+            <span className="ml-auto flex items-center gap-1.5">
+              {dashShared && <span className="text-[10px] font-bold text-emerald-400">{dashShared}</span>}
+              <button onClick={() => loadRealEngine(dashboardSymbol)} className="flex items-center gap-1 px-2 py-1 rounded-lg border border-[rgba(212,175,55,0.35)] text-[10px] font-black text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
+                <RefreshCcw className="w-3 h-3" /> Refresh
+              </button>
+              <button onClick={shareDashboard} className="flex items-center gap-1 px-2 py-1 rounded-lg border border-[rgba(212,175,55,0.35)] text-[10px] font-black text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
+                <Share2 className="w-3 h-3" /> Share
+              </button>
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(confluenceCtx?.currencies ?? []).map(c => (
+              <span key={c.code} className={`px-2 py-1 rounded-lg text-[10px] font-black border ${c.score >= 15 ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : c.score <= -15 ? 'text-red-300 border-red-500/40 bg-red-500/10' : 'text-yellow-300 border-yellow-500/30 bg-yellow-500/10'}`}>
+                {c.code} {c.score >= 0 ? '+' : ''}{c.score}
+              </span>
+            ))}
+            {!confluenceCtx && <span className="text-[10px] text-gray-600">Loading live strength, rates, calendar…</span>}
+            {dashMsnr && <span className="px-2 py-1 rounded-lg text-[10px] font-black border border-white/15 text-white">🇲🇾 {dashboardSymbol} MSNR {dashMsnr.trend} · {dashMsnr.pattern} · {dashMsnr.score}</span>}
+            {confluenceCtx?.upcomingHigh[0] && <span className="px-2 py-1 rounded-lg text-[10px] font-bold border border-red-500/40 text-red-300">⚠ {confluenceCtx.upcomingHigh[0].country} {confluenceCtx.upcomingHigh[0].title} ~{confluenceCtx.upcomingHigh[0].hoursAway}h</span>}
+          </div>
+          {dashMsnr && <p className="text-[11px] text-gray-400 leading-relaxed">{dashMsnr.storyline}</p>}
+        </div>
+
         {/* Main Content: Chart + AI Panel */}
         <div className="flex flex-col lg:flex-row gap-4" style={{ minHeight: 540 }}>
 
           {/* TradingView Chart — explicit min-height so it never collapses */}
           <div
             className="flex-1 flex flex-col border border-[rgba(212,175,55,0.2)] rounded-lg bg-[hsl(var(--card))] overflow-hidden shadow-lg relative group transition-all hover:border-[var(--gold)]"
-            style={{ minHeight: 520 }}
+            style={{ minHeight: 420 }}
           >
             <div className="h-10 bg-black/60 border-b border-[rgba(212,175,55,0.1)] flex items-center px-4 shrink-0 gap-3">
               <h2 className="font-serif font-bold text-[var(--gold)] tracking-wider">{dashboardSymbol} · H1 · LIVE</h2>
@@ -1056,13 +1097,13 @@ export default function Dashboard() {
           </div>
 
           {/* ── NEURAL COMMAND CENTER ─────────────────────────────────────── */}
-          <div className="w-full lg:w-72 xl:w-80 flex flex-col gap-3 shrink-0">
+          <div className="w-full lg:w-80 xl:w-96 flex flex-col gap-3 shrink-0">
 
             {/* Main intelligence panel */}
             <div
               className="flex-1 flex flex-col relative overflow-hidden rounded-xl"
               style={{
-                minHeight: 540,
+                minHeight: 520,
                 background: 'linear-gradient(160deg, #05050f 0%, #0a0814 50%, #060510 100%)',
                 border: '1px solid rgba(212,175,55,0.25)',
                 boxShadow: isAnalyzing
@@ -1270,7 +1311,7 @@ export default function Dashboard() {
                   <div className="flex items-center gap-1.5">
                     <Zap className="w-3 h-3 text-[#D4AF37]" />
                     <span className="text-[8px] text-gray-600 uppercase tracking-widest font-bold">Live Hot Signals</span>
-                    <span className="ml-auto text-[7px] text-gray-700 font-mono">from price delta</span>
+                    <span className="ml-auto text-[7px] text-gray-700 font-mono">fundamental differential</span>
                   </div>
                   {hotSignals.length > 0 ? hotSignals.map((sig, i) => (
                     <motion.div
