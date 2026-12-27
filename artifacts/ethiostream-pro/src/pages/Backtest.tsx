@@ -1899,6 +1899,48 @@ export default function Backtest() {
   // exactly as before. Toggle merges real Exness broker trades into the same metrics/pips.
   const combinedTrades = useMemo(() => includeExness ? [...ALL_TRADES, ...exnessTrades, ...manualTrades, ...importedTrades] : [...ALL_TRADES, ...manualTrades, ...importedTrades], [exnessTrades, manualTrades, importedTrades, includeExness]);
 
+  // ── Monthly performance computed from the SAME trades as headline metrics ──
+  // Contiguous months from first trade through the current month (zero-filled),
+  // so Aug–Dec 2026 and the live current month always render accurately.
+  const monthlyPerformance = useMemo(() => {
+    const MNAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    type MonthRow = { key: string; month: string; monthIndex: number; year: number; trades: number; wins: number; losses: number; be: number; pips: number; cumPips: number; exness: number };
+    const map = new Map<string, MonthRow>();
+    let firstIdx = Infinity;
+    const now = new Date();
+    const nowIdx = now.getFullYear() * 12 + now.getMonth();
+    for (const t of combinedTrades as any[]) {
+      const mi = MNAMES.indexOf(t.month);
+      const year = Number(t.year);
+      if (mi < 0 || !Number.isFinite(year)) continue;
+      const idx = year * 12 + mi;
+      if (idx > nowIdx) continue; // never show future months
+      firstIdx = Math.min(firstIdx, idx);
+      const key = `${year}-${mi}`;
+      const row = map.get(key) ?? { key, month: MNAMES[mi], monthIndex: mi, year, trades: 0, wins: 0, losses: 0, be: 0, pips: 0, cumPips: 0, exness: 0 };
+      row.trades++;
+      if (t.outcome === 'WIN') row.wins++; else if (t.outcome === 'LOSS') row.losses++; else row.be++;
+      row.pips += Number(t.pips) || 0;
+      if (t.source === 'EXNESS') row.exness++;
+      map.set(key, row);
+    }
+    if (!Number.isFinite(firstIdx)) firstIdx = nowIdx;
+    const rows: MonthRow[] = [];
+    let cum = 0;
+    for (let idx = firstIdx; idx <= nowIdx; idx++) {
+      const year = Math.floor(idx / 12); const mi = idx % 12;
+      const row = map.get(`${year}-${mi}`) ?? { key: `${year}-${mi}`, month: MNAMES[mi], monthIndex: mi, year, trades: 0, wins: 0, losses: 0, be: 0, pips: 0, cumPips: 0, exness: 0 };
+      row.pips = Math.round(row.pips * 10) / 10;
+      cum = Math.round((cum + row.pips) * 10) / 10;
+      row.cumPips = cum;
+      rows.push(row);
+    }
+    return rows;
+  }, [combinedTrades]);
+  const monthlyMaxAbs = Math.max(1, ...monthlyPerformance.map(m => Math.abs(m.pips)));
+  const monthlyProfitable = monthlyPerformance.filter(m => m.pips > 0).length;
+  const monthlyBest = monthlyPerformance.reduce((best, m) => (m.pips > (best?.pips ?? -Infinity) ? m : best), monthlyPerformance[0]);
+
   // ── REAL computed metrics from ALL trade data (no hardcoded values) ──────
   const metrics = useMemo(() => computeMetrics(combinedTrades as MetricTrade[]), [combinedTrades]);
 
@@ -2204,92 +2246,52 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 <div className="lg:col-span-2">
                   <GlowCard>
-                    <div className="flex items-center gap-2 px-4 py-3 border-b border-[rgba(212,175,55,0.1)]">
+                    <div className="flex items-center gap-2 px-4 py-3 border-b border-[rgba(212,175,55,0.1)] flex-wrap">
                       <Calendar className="w-4 h-4 text-[var(--gold)]" />
-                      <span className="text-[var(--gold)] font-bold text-sm">Monthly Performance — Jan 2025 → {STREAK_MONTH_NAMES[new Date().getMonth()]} {new Date().getFullYear()} <span className="text-[#f97316] text-[10px] font-black tracking-widest ml-1">● LIVE</span></span>
+                      <span className="text-[var(--gold)] font-bold text-sm">Monthly Performance — {monthlyPerformance[0]?.month} {monthlyPerformance[0]?.year} → {monthlyPerformance[monthlyPerformance.length - 1]?.month} {monthlyPerformance[monthlyPerformance.length - 1]?.year} <span className="text-[#f97316] text-[10px] font-black tracking-widest ml-1">● LIVE</span></span>
+                      <span className="ml-auto flex items-center gap-2 text-[10px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full border border-[rgba(34,197,94,0.3)] text-[#22c55e]">{monthlyProfitable}/{monthlyPerformance.length} profitable</span>
+                        {monthlyBest && <span className="px-2 py-0.5 rounded-full border border-[rgba(212,175,55,0.35)] text-[#D4AF37]">Best {monthlyBest.month} '{String(monthlyBest.year).slice(2)} +{monthlyBest.pips.toLocaleString()}p</span>}
+                        <span className="px-2 py-0.5 rounded-full border border-white/10 text-gray-400">Cum {monthlyPerformance[monthlyPerformance.length - 1]?.cumPips >= 0 ? '+' : ''}{monthlyPerformance[monthlyPerformance.length - 1]?.cumPips.toLocaleString()}p</span>
+                      </span>
                     </div>
                     <div className="p-4 grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-6 gap-2">
-                      {MONTHLY_DATA.map((m) => (
-                        <div key={`${m.month}-${m.year}`} className="flex flex-col gap-1.5 p-3 rounded-xl border"
-                          style={{
-                            borderColor: m.pips < 0 ? 'rgba(248,113,113,0.35)' : 'rgba(34,197,94,0.25)',
-                            background: m.pips < 0 ? 'rgba(248,113,113,0.07)' : `rgba(34,197,94,${0.04 + Math.min(m.pips / 1100, 0.8) * 0.1})`,
-                          }}>
-                          <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: m.pips < 0 ? '#f87171' : '#888' }}>{m.month} <span className="opacity-40">'{String(m.year).slice(2)}</span></p>
-                          <p className="font-bold text-sm" style={{ color: m.pips < 0 ? '#f87171' : '#22c55e' }}>{m.pips > 0 ? '+' : ''}{m.pips}</p>
-                          <p className="text-[#444] text-[9px]">pips</p>
-                          <MiniBar value={Math.abs(m.pips)} max={1100} color={m.pips < 0 ? '#f87171' : '#22c55e'} label={`${m.month} ${m.year} · ${m.trades}T · ${m.wins}W/${m.losses}L · cum: ${m.cumPips}`} />
-                          <p className="text-[#444] text-[9px]">{m.trades} trades</p>
-                          <p className="text-[10px] font-bold" style={{ color: '#D4AF37' }}>{pct(m.wins, m.trades)}% WR</p>
-                        </div>
-                      ))}
-                      {/* ── Live journal months BEYOND the baseline (Aug 2026+) ── */}
-                      {live.liveMonthlyData
-                        .filter(lm => `${lm.year}-${MN.indexOf(lm.month)}` > baselineLastKey)
-                        .map(lm => {
-                          const isCurrentMonth = lm.month === MN[new Date().getMonth()] && lm.year === new Date().getFullYear();
-                          return (
-                            <div key={`live-${lm.month}-${lm.year}`} className="flex flex-col gap-1.5 p-3 rounded-xl border relative overflow-hidden"
-                              style={{
-                                borderColor: lm.pips < 0 ? 'rgba(248,113,113,0.35)' : 'rgba(34,197,94,0.25)',
-                                background: lm.pips < 0 ? 'rgba(248,113,113,0.07)' : `rgba(34,197,94,${0.04 + Math.min(Math.abs(lm.pips) / 1100, 0.8) * 0.1})`,
-                              }}>
-                              {isCurrentMonth && (
-                                <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-[#f97316] animate-pulse" />
-                                  <span className="text-[8px] font-black text-[#f97316] tracking-widest">LIVE</span>
-                                </div>
-                              )}
-                              <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: lm.pips < 0 ? '#f87171' : isCurrentMonth ? '#f97316' : '#888' }}>
-                                {lm.month} <span className="opacity-40">'{String(lm.year).slice(2)}</span>
-                              </p>
-                              <p className="font-bold text-sm" style={{ color: lm.pips < 0 ? '#f87171' : '#22c55e' }}>{lm.pips > 0 ? '+' : ''}{lm.pips}</p>
-                              <p className="text-[#444] text-[9px]">pips</p>
-                              <MiniBar value={Math.abs(lm.pips)} max={1100} color={lm.pips < 0 ? '#f87171' : '#22c55e'} label={`${lm.month} ${lm.year} · ${lm.trades}T · ${lm.wins}W/${lm.losses}L`} />
-                              <p className="text-[#444] text-[9px]">{lm.trades} trades</p>
-                              <p className="text-[10px] font-bold" style={{ color: '#D4AF37' }}>{pct(lm.wins, lm.trades)}% WR</p>
-                              {isCurrentMonth && (
-                                <>
-                                  <p className="text-[#555] text-[9px]">Day {new Date().getDate()}/{new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate()}</p>
-                                  <div className="w-full h-1.5 rounded-full bg-[rgba(255,255,255,0.04)] overflow-hidden">
-                                    <div className="h-full rounded-full bg-[#f97316] transition-all" style={{ width: `${Math.round((new Date().getDate() / new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate()) * 100)}%` }} />
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          );
-                        })}
-                      {/* ── Current month card only if NO live data yet ── */}
-                      {(() => {
+                      {monthlyPerformance.map((m) => {
                         const now = new Date();
-                        const curKey = `${now.getFullYear()}-${now.getMonth()}`;
-                        const hasLiveData = live.liveMonthlyData.some(lm => `${lm.year}-${MN.indexOf(lm.month)}` === curKey);
-                        if (hasLiveData) return null;
-                        const curName = MN[now.getMonth()];
-                        const curYear = now.getFullYear();
-                        const day = now.getDate();
-                        const daysInMonth = new Date(curYear, now.getMonth() + 1, 0).getDate();
-                        const pctMonth = Math.round((day / daysInMonth) * 100);
+                        const isCurrent = m.year === now.getFullYear() && m.monthIndex === now.getMonth();
+                        const daysInMonth = new Date(m.year, m.monthIndex + 1, 0).getDate();
+                        const intensity = Math.min(Math.abs(m.pips) / monthlyMaxAbs, 1);
                         return (
-                          <div className="flex flex-col gap-1.5 p-3 rounded-xl border relative overflow-hidden"
-                            style={{ borderColor: 'rgba(249,115,22,0.5)', background: 'rgba(249,115,22,0.07)' }}>
-                            <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#f97316] animate-pulse" />
-                              <span className="text-[8px] font-black text-[#f97316] tracking-widest">LIVE</span>
-                            </div>
-                            <p className="text-[10px] font-bold uppercase tracking-wider text-[#f97316]">
-                              {curName} <span className="opacity-40">'{String(curYear).slice(2)}</span>
-                            </p>
-                            <p className="font-bold text-sm text-[#f97316]">In Progress</p>
-                            <p className="text-[#555] text-[9px]">Day {day}/{daysInMonth}</p>
-                            <div className="w-full h-1.5 rounded-full bg-[rgba(255,255,255,0.04)] overflow-hidden">
-                              <div className="h-full rounded-full bg-[#f97316] transition-all" style={{ width: `${pctMonth}%` }} />
-                            </div>
-                            <p className="text-[#555] text-[9px]">{pctMonth}% complete</p>
-                            <p className="text-[10px] font-bold text-[#f97316]">Tracking live</p>
+                          <div key={m.key} title={`${m.month} ${m.year} · ${m.trades} trades · ${m.wins}W/${m.losses}L/${m.be}BE · cum ${m.cumPips}p${m.exness ? ` · ${m.exness} Exness` : ''}`}
+                            className="flex flex-col gap-1.5 p-3 rounded-xl border relative overflow-hidden transition-transform hover:scale-[1.03]"
+                            style={{
+                              borderColor: isCurrent ? 'rgba(249,115,22,0.55)' : m.pips < 0 ? 'rgba(248,113,113,0.35)' : m.pips > 0 ? 'rgba(34,197,94,0.28)' : 'rgba(255,255,255,0.08)',
+                              background: m.pips < 0 ? `rgba(248,113,113,${0.05 + intensity * 0.12})` : m.pips > 0 ? `rgba(34,197,94,${0.04 + intensity * 0.14})` : 'rgba(255,255,255,0.02)',
+                            }}>
+                            {isCurrent && (
+                              <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#f97316] animate-pulse" />
+                                <span className="text-[8px] font-black text-[#f97316] tracking-widest">LIVE</span>
+                              </div>
+                            )}
+                            <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: m.pips < 0 ? '#f87171' : isCurrent ? '#f97316' : '#888' }}>{m.month} <span className="opacity-40">'{String(m.year).slice(2)}</span></p>
+                            <p className="font-bold text-sm" style={{ color: m.pips < 0 ? '#f87171' : m.pips > 0 ? '#22c55e' : '#666' }}>{m.trades === 0 ? '—' : `${m.pips > 0 ? '+' : ''}${m.pips.toLocaleString()}`}</p>
+                            <p className="text-[#444] text-[9px]">pips{m.exness > 0 ? ` · ${m.exness} EXNESS` : ''}</p>
+                            <MiniBar value={Math.abs(m.pips)} max={monthlyMaxAbs} color={m.pips < 0 ? '#f87171' : '#22c55e'} label={`${m.month} ${m.year} · ${m.trades}T · ${m.wins}W/${m.losses}L · cum: ${m.cumPips}`} />
+                            <p className="text-[#444] text-[9px]">{m.trades} trades · {m.wins}W/{m.losses}L{m.be ? `/${m.be}BE` : ''}</p>
+                            <p className="text-[10px] font-bold text-[#D4AF37]">{m.trades ? `${pct(m.wins, m.trades)}% WR` : 'No trades'}</p>
+                            <p className="text-[9px] text-gray-600">cum {m.cumPips >= 0 ? '+' : ''}{m.cumPips.toLocaleString()}p</p>
+                            {isCurrent && (
+                              <>
+                                <p className="text-[#555] text-[9px]">Day {now.getDate()}/{daysInMonth}</p>
+                                <div className="w-full h-1.5 rounded-full bg-[rgba(255,255,255,0.04)] overflow-hidden">
+                                  <div className="h-full rounded-full bg-[#f97316] transition-all" style={{ width: `${Math.round((now.getDate() / daysInMonth) * 100)}%` }} />
+                                </div>
+                              </>
+                            )}
                           </div>
                         );
-                      })()}
+                      })}
                     </div>
                   </GlowCard>
                 </div>
