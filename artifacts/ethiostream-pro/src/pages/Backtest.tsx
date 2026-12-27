@@ -730,9 +730,9 @@ function EquityCurveChart({ data, monthlyData }: { data: number[]; monthlyData: 
 
 function MiniBar({ value, max, color, label }: { value: number; max: number; color: string; label?: string }) {
   const [hover, setHover] = useState(false);
-  const pct = Math.min(100, (value / max) * 100);
+  const pct = value <= 0 ? 0 : Math.max(7, Math.min(100, Math.sqrt(value / Math.max(max, 1)) * 100));
   return (
-    <div className="relative w-full h-1.5 rounded-full bg-[#111] overflow-visible"
+    <div className="relative w-full h-2 rounded-full bg-[#161616] overflow-visible"
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div className="h-full rounded-full transition-all duration-700" style={{ width: `${pct}%`, background: color }} />
       {hover && (
@@ -1840,6 +1840,7 @@ export default function Backtest() {
   const [aiAnalysis, setAiAnalysis] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [includeExness, setIncludeExness] = useState(false);
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
   const [exnessRefresh, setExnessRefresh] = useState(0);
   const PAGE_SIZE = 20;
   const { stats: journalStats, trades: journalTrades, loading: journalLoading, lastUpdated } = useJournalStats();
@@ -1940,6 +1941,50 @@ export default function Backtest() {
   const monthlyMaxAbs = Math.max(1, ...monthlyPerformance.map(m => Math.abs(m.pips)));
   const monthlyProfitable = monthlyPerformance.filter(m => m.pips > 0).length;
   const monthlyBest = monthlyPerformance.reduce((best, m) => (m.pips > (best?.pips ?? -Infinity) ? m : best), monthlyPerformance[0]);
+
+  // ── Month detail (click a month card) ─────────────────────────────────────
+  const selectedMonth = monthlyPerformance.find(m => m.key === selectedMonthKey) ?? null;
+  const selectedMonthDetail = useMemo(() => {
+    if (!selectedMonth) return null;
+    const rows = (combinedTrades as any[])
+      .filter(t => t.month === selectedMonth.month && Number(t.year) === selectedMonth.year)
+      .sort((a, b) => (Number(a.day) || 1) - (Number(b.day) || 1));
+    const wins = rows.filter(t => t.outcome === 'WIN');
+    const losses = rows.filter(t => t.outcome === 'LOSS');
+    const grossWin = wins.reduce((sum, t) => sum + Math.max(0, Number(t.pips) || 0), 0);
+    const grossLoss = Math.abs(losses.reduce((sum, t) => sum + Math.min(0, Number(t.pips) || 0), 0));
+    const group = (keyFn: (t: any) => string) => {
+      const map = new Map<string, { label: string; trades: number; wins: number; pips: number }>();
+      for (const t of rows) {
+        const label = keyFn(t) || '—';
+        const g = map.get(label) ?? { label, trades: 0, wins: 0, pips: 0 };
+        g.trades++; if (t.outcome === 'WIN') g.wins++; g.pips += Number(t.pips) || 0;
+        map.set(label, g);
+      }
+      return [...map.values()].map(g => ({ ...g, pips: Math.round(g.pips * 10) / 10 })).sort((a, b) => b.pips - a.pips);
+    };
+    let cum = 0;
+    const equity = rows.map(t => { cum += Number(t.pips) || 0; return Math.round(cum * 10) / 10; });
+    const daily = group(t => `Day ${Number(t.day) || 1}`).sort((a, b) => Number(a.label.slice(4)) - Number(b.label.slice(4)));
+    const avgMonthPips = monthlyPerformance.length
+      ? monthlyPerformance.reduce((sum, m) => sum + m.pips, 0) / monthlyPerformance.length : 0;
+    return {
+      rows, wins, losses,
+      profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 99.99 : 0,
+      expectancy: rows.length ? selectedMonth.pips / rows.length : 0,
+      avgWin: wins.length ? grossWin / wins.length : 0,
+      avgLoss: losses.length ? -grossLoss / losses.length : 0,
+      bestTrade: rows.reduce((b, t) => ((Number(t.pips) || 0) > (Number(b?.pips) ?? -Infinity) ? t : b), rows[0] ?? null),
+      worstTrade: rows.reduce((b, t) => ((Number(t.pips) || 0) < (Number(b?.pips) ?? Infinity) ? t : b), rows[0] ?? null),
+      byPair: group(t => t.pair),
+      bySession: group(t => t.session),
+      bySource: group(t => t.source || 'BASELINE BACKTEST'),
+      byDirection: group(t => t.dir),
+      equity, daily, avgMonthPips,
+      topTrades: [...rows].sort((a, b) => Math.abs(Number(b.pips) || 0) - Math.abs(Number(a.pips) || 0)).slice(0, 8),
+    };
+  }, [selectedMonth, combinedTrades, monthlyPerformance]);
+  const selectedMonthIndex = selectedMonth ? monthlyPerformance.findIndex(m => m.key === selectedMonth.key) : -1;
 
   // ── REAL computed metrics from ALL trade data (no hardcoded values) ──────
   const metrics = useMemo(() => computeMetrics(combinedTrades as MetricTrade[]), [combinedTrades]);
@@ -2204,6 +2249,134 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
           </div>
         </div>
 
+        {/* ── MONTH DETAIL MODAL ─────────────────────────────────────── */}
+        <AnimatePresence>
+          {selectedMonth && selectedMonthDetail && (
+            <motion.div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-6"
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+              <div className="absolute inset-0 bg-black/80 backdrop-blur-sm" onClick={() => setSelectedMonthKey(null)} />
+              <motion.div
+                initial={{ y: 60, opacity: 0, scale: 0.97 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: 60, opacity: 0, scale: 0.97 }}
+                transition={{ type: 'spring', stiffness: 260, damping: 26 }}
+                className="relative w-full max-w-3xl max-h-[92vh] overflow-y-auto custom-scrollbar rounded-t-3xl sm:rounded-3xl border border-[rgba(212,175,55,0.35)] bg-[#070707] shadow-[0_0_80px_rgba(212,175,55,0.18)]">
+                <div className="sticky top-0 z-10 px-5 py-4 flex items-center gap-3 border-b border-[rgba(212,175,55,0.18)] bg-[#070707]/95 backdrop-blur">
+                  <button disabled={selectedMonthIndex <= 0} onClick={() => setSelectedMonthKey(monthlyPerformance[selectedMonthIndex - 1].key)}
+                    className="w-8 h-8 rounded-lg border border-white/10 text-gray-300 disabled:opacity-25 hover:border-[rgba(212,175,55,0.5)]">‹</button>
+                  <div className="min-w-0">
+                    <h3 className="font-serif font-black text-xl sm:text-2xl text-white leading-none">{selectedMonth.month} {selectedMonth.year}
+                      {selectedMonth.year === new Date().getFullYear() && selectedMonth.monthIndex === new Date().getMonth() && <span className="ml-2 text-[10px] font-black tracking-widest text-[#f97316]">● LIVE</span>}
+                    </h3>
+                    <p className="text-[10px] uppercase tracking-widest text-gray-500 mt-1">{selectedMonth.trades} trades · {selectedMonth.wins}W / {selectedMonth.losses}L / {selectedMonth.be}BE{selectedMonth.exness ? ` · ${selectedMonth.exness} Exness` : ''}</p>
+                  </div>
+                  <div className="ml-auto text-right">
+                    <p className="font-black text-2xl leading-none" style={{ color: selectedMonth.pips >= 0 ? '#22c55e' : '#f87171' }}>{selectedMonth.pips >= 0 ? '+' : ''}{selectedMonth.pips.toLocaleString()}p</p>
+                    <p className="text-[10px] text-gray-500 mt-1">cum {selectedMonth.cumPips >= 0 ? '+' : ''}{selectedMonth.cumPips.toLocaleString()}p</p>
+                  </div>
+                  <button disabled={selectedMonthIndex >= monthlyPerformance.length - 1} onClick={() => setSelectedMonthKey(monthlyPerformance[selectedMonthIndex + 1].key)}
+                    className="w-8 h-8 rounded-lg border border-white/10 text-gray-300 disabled:opacity-25 hover:border-[rgba(212,175,55,0.5)]">›</button>
+                  <button onClick={() => setSelectedMonthKey(null)} className="w-8 h-8 rounded-lg border border-white/10 text-gray-300 hover:border-red-400/60 hover:text-red-300">✕</button>
+                </div>
+
+                <div className="p-5 flex flex-col gap-5">
+                  {/* Progress vs best / average / win rate */}
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    {[
+                      { label: 'Pips power vs best month', value: Math.max(0, Math.min(100, Math.sqrt(Math.abs(selectedMonth.pips) / monthlyMaxAbs) * 100)), text: `${selectedMonth.pips.toLocaleString()}p`, color: selectedMonth.pips >= 0 ? '#22c55e' : '#f87171' },
+                      { label: 'Win rate', value: selectedMonth.trades ? Number(pct(selectedMonth.wins, selectedMonth.trades)) : 0, text: `${selectedMonth.trades ? pct(selectedMonth.wins, selectedMonth.trades) : 0}%`, color: '#D4AF37' },
+                      { label: 'Vs average month', value: Math.max(0, Math.min(100, Math.abs(selectedMonthDetail.avgMonthPips) > 0 ? Math.sqrt(Math.abs(selectedMonth.pips) / Math.abs(selectedMonthDetail.avgMonthPips)) * 50 : 0)), text: `avg ${selectedMonthDetail.avgMonthPips >= 0 ? '+' : ''}${Math.round(selectedMonthDetail.avgMonthPips).toLocaleString()}p`, color: '#3b82f6' },
+                    ].map(bar => (
+                      <div key={bar.label} className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-3">
+                        <div className="flex justify-between text-[9px] font-black uppercase tracking-widest text-gray-500"><span>{bar.label}</span><span style={{ color: bar.color }}>{bar.text}</span></div>
+                        <div className="mt-2 h-2.5 rounded-full bg-[#161616] overflow-hidden">
+                          <motion.div className="h-full rounded-full" style={{ background: bar.color, boxShadow: `0 0 14px ${bar.color}` }}
+                            initial={{ width: 0 }} animate={{ width: `${Math.max(bar.value > 0 ? 6 : 0, bar.value)}%` }} transition={{ duration: 0.8, ease: 'easeOut' }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Core stats */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      ['Profit factor', selectedMonthDetail.profitFactor.toFixed(2), '#D4AF37'],
+                      ['Expectancy', `${selectedMonthDetail.expectancy >= 0 ? '+' : ''}${selectedMonthDetail.expectancy.toFixed(1)}p`, '#22c55e'],
+                      ['Avg win', `+${selectedMonthDetail.avgWin.toFixed(1)}p`, '#22c55e'],
+                      ['Avg loss', `${selectedMonthDetail.avgLoss.toFixed(1)}p`, '#f87171'],
+                      ['Best trade', selectedMonthDetail.bestTrade ? `+${Number(selectedMonthDetail.bestTrade.pips).toLocaleString()}p ${selectedMonthDetail.bestTrade.pair}` : '—', '#22c55e'],
+                      ['Worst trade', selectedMonthDetail.worstTrade ? `${Number(selectedMonthDetail.worstTrade.pips).toLocaleString()}p ${selectedMonthDetail.worstTrade.pair}` : '—', '#f87171'],
+                      ['Long / Short', `${selectedMonthDetail.byDirection.find(d => d.label === 'LONG')?.trades ?? 0} / ${selectedMonthDetail.byDirection.find(d => d.label === 'SHORT')?.trades ?? 0}`, '#60a5fa'],
+                      ['Active days', String(selectedMonthDetail.daily.length), '#c084fc'],
+                    ].map(([label, value, color]) => (
+                      <div key={label} className="rounded-xl bg-black/50 border border-white/[0.06] px-3 py-2">
+                        <p className="text-[9px] font-bold uppercase tracking-widest text-gray-600">{label}</p>
+                        <p className="text-sm font-mono font-black truncate" style={{ color }}>{value}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Equity sparkline */}
+                  {selectedMonthDetail.equity.length > 1 && (
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-2">Equity path inside the month</p>
+                      <div className="flex items-end gap-[2px] h-24 rounded-2xl border border-white/[0.06] bg-black/40 p-3 overflow-hidden">
+                        {selectedMonthDetail.equity.map((v, i) => {
+                          const maxAbs = Math.max(1, ...selectedMonthDetail.equity.map(x => Math.abs(x)));
+                          return <motion.div key={i} title={`Trade ${i + 1}: ${v}p`} className="flex-1 min-w-[2px] rounded-t"
+                            style={{ background: v >= 0 ? 'rgba(34,197,94,0.8)' : 'rgba(248,113,113,0.8)' }}
+                            initial={{ height: 0 }} animate={{ height: `${Math.max(5, (Math.abs(v) / maxAbs) * 100)}%` }} transition={{ delay: i * 0.012, duration: 0.45 }} />;
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Breakdowns */}
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    {[
+                      { title: 'By pair', rows: selectedMonthDetail.byPair },
+                      { title: 'By session', rows: selectedMonthDetail.bySession },
+                      { title: 'By source', rows: selectedMonthDetail.bySource },
+                    ].map(section => (
+                      <div key={section.title} className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-3">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-[#D4AF37] mb-2">{section.title}</p>
+                        {section.rows.length === 0 && <p className="text-xs text-gray-600">No trades</p>}
+                        {section.rows.slice(0, 6).map(row => (
+                          <div key={row.label} className="py-1.5 border-b border-white/[0.04] last:border-0">
+                            <div className="flex justify-between text-xs"><span className="font-bold text-gray-200 truncate">{row.label}</span>
+                              <span className="font-mono font-black" style={{ color: row.pips >= 0 ? '#22c55e' : '#f87171' }}>{row.pips >= 0 ? '+' : ''}{row.pips.toLocaleString()}p</span></div>
+                            <div className="mt-1 h-1.5 rounded-full bg-[#161616] overflow-hidden">
+                              <div className="h-full rounded-full" style={{ width: `${Math.max(6, Math.sqrt(Math.abs(row.pips) / Math.max(1, ...section.rows.map(r => Math.abs(r.pips)))) * 100)}%`, background: row.pips >= 0 ? '#22c55e' : '#f87171' }} />
+                            </div>
+                            <p className="text-[9px] text-gray-600 mt-0.5">{row.trades} trades · {row.trades ? pct(row.wins, row.trades) : 0}% WR</p>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Top trades */}
+                  {selectedMonthDetail.topTrades.length > 0 && (
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-2">Biggest trades</p>
+                      <div className="rounded-2xl border border-white/[0.07] overflow-hidden">
+                        {selectedMonthDetail.topTrades.map((t: any, i: number) => (
+                          <div key={i} className="flex items-center gap-3 px-3 py-2 text-xs border-b border-white/[0.04] last:border-0 bg-white/[0.015]">
+                            <span className="text-gray-600 font-mono w-14">Day {t.day}</span>
+                            <span className="font-black text-white">{t.pair}</span>
+                            <span className={t.dir === 'LONG' ? 'text-[#22c55e] font-bold' : 'text-[#f87171] font-bold'}>{t.dir}</span>
+                            <span className="text-gray-500 truncate hidden sm:inline">{t.session} · {t.source || 'BASELINE BACKTEST'}</span>
+                            <span className="ml-auto font-mono font-black" style={{ color: Number(t.pips) >= 0 ? '#22c55e' : '#f87171' }}>{Number(t.pips) >= 0 ? '+' : ''}{Number(t.pips).toLocaleString()}p</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {selectedMonth.trades === 0 && <p className="text-sm text-gray-500 text-center py-6">No trades this month yet — sync Exness or log a journal trade and this month comes alive.</p>}
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* ── TABS ────────────────────────────────────────────────────── */}
         <div className="flex items-center gap-1 overflow-x-auto">
           {TABS.map(t => (
@@ -2262,8 +2435,8 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                         const daysInMonth = new Date(m.year, m.monthIndex + 1, 0).getDate();
                         const intensity = Math.min(Math.abs(m.pips) / monthlyMaxAbs, 1);
                         return (
-                          <div key={m.key} title={`${m.month} ${m.year} · ${m.trades} trades · ${m.wins}W/${m.losses}L/${m.be}BE · cum ${m.cumPips}p${m.exness ? ` · ${m.exness} Exness` : ''}`}
-                            className="flex flex-col gap-1.5 p-3 rounded-xl border relative overflow-hidden transition-transform hover:scale-[1.03]"
+                          <button key={m.key} onClick={() => setSelectedMonthKey(m.key)} title={`Open ${m.month} ${m.year} detail`}
+                            className="flex flex-col gap-1.5 p-3 rounded-xl border relative overflow-hidden text-left cursor-pointer transition-all hover:scale-[1.04] hover:border-[rgba(212,175,55,0.55)]"
                             style={{
                               borderColor: isCurrent ? 'rgba(249,115,22,0.55)' : m.pips < 0 ? 'rgba(248,113,113,0.35)' : m.pips > 0 ? 'rgba(34,197,94,0.28)' : 'rgba(255,255,255,0.08)',
                               background: m.pips < 0 ? `rgba(248,113,113,${0.05 + intensity * 0.12})` : m.pips > 0 ? `rgba(34,197,94,${0.04 + intensity * 0.14})` : 'rgba(255,255,255,0.02)',
@@ -2277,7 +2450,16 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                             <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: m.pips < 0 ? '#f87171' : isCurrent ? '#f97316' : '#888' }}>{m.month} <span className="opacity-40">'{String(m.year).slice(2)}</span></p>
                             <p className="font-bold text-sm" style={{ color: m.pips < 0 ? '#f87171' : m.pips > 0 ? '#22c55e' : '#666' }}>{m.trades === 0 ? '—' : `${m.pips > 0 ? '+' : ''}${m.pips.toLocaleString()}`}</p>
                             <p className="text-[#444] text-[9px]">pips{m.exness > 0 ? ` · ${m.exness} EXNESS` : ''}</p>
-                            <MiniBar value={Math.abs(m.pips)} max={monthlyMaxAbs} color={m.pips < 0 ? '#f87171' : '#22c55e'} label={`${m.month} ${m.year} · ${m.trades}T · ${m.wins}W/${m.losses}L · cum: ${m.cumPips}`} />
+                            <div>
+                              <p className="text-[8px] uppercase tracking-widest text-gray-600 mb-0.5">Pips power</p>
+                              <MiniBar value={Math.abs(m.pips)} max={monthlyMaxAbs} color={m.pips < 0 ? '#f87171' : '#22c55e'} label={`${m.month} ${m.year} · ${m.pips}p`} />
+                            </div>
+                            <div>
+                              <p className="text-[8px] uppercase tracking-widest text-gray-600 mb-0.5">Win rate</p>
+                              <div className="w-full h-2 rounded-full bg-[#161616] overflow-hidden">
+                                <div className="h-full rounded-full transition-all duration-700" style={{ width: `${m.trades ? Math.max(6, Number(pct(m.wins, m.trades))) : 0}%`, background: 'linear-gradient(90deg,#8a6d1f,#D4AF37,#f6d365)', boxShadow: '0 0 10px rgba(212,175,55,0.55)' }} />
+                              </div>
+                            </div>
                             <p className="text-[#444] text-[9px]">{m.trades} trades · {m.wins}W/{m.losses}L{m.be ? `/${m.be}BE` : ''}</p>
                             <p className="text-[10px] font-bold text-[#D4AF37]">{m.trades ? `${pct(m.wins, m.trades)}% WR` : 'No trades'}</p>
                             <p className="text-[9px] text-gray-600">cum {m.cumPips >= 0 ? '+' : ''}{m.cumPips.toLocaleString()}p</p>
@@ -2289,7 +2471,8 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                                 </div>
                               </>
                             )}
-                          </div>
+                            <p className="text-[8px] font-black tracking-widest text-[#D4AF37]/70 mt-auto">TAP FOR DETAIL →</p>
+                          </button>
                         );
                       })}
                     </div>
