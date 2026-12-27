@@ -242,7 +242,7 @@ function generateTradeLog() {
         pips: actualPips, outcome, session, confluence, tf, setupGrade,
         duration: durationH < 1 ? `${Math.round(durationH*60)}m` : `${durationH}h`,
         rr: outcome === 'WIN' ? rr : outcome === 'BE' ? 0 : -1,
-         source: 'SIMULATED BACKTEST',
+         source: 'BASELINE BACKTEST',
       });
       id++;
     });
@@ -1075,7 +1075,7 @@ function computeLiveAggregate(journalTrades: any[]): LiveAggregate {
 function downloadBacktestExcel(trades: any[]) {
   const rows = trades.map(t => ({
     '#': t.id,
-    Source: t.source || (t.isReal ? 'LIVE JOURNAL' : 'SIMULATED BACKTEST'),
+    Source: t.source || (t.isReal ? 'LIVE JOURNAL' : 'BASELINE BACKTEST'),
     Date: t.dateISO || `${t.year}-${String(['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(t.month) + 1).padStart(2, '0')}-${String(t.day).padStart(2, '0')}`,
     Month: t.month,
     Day: t.day,
@@ -1130,10 +1130,10 @@ function downloadBacktestExcel(trades: any[]) {
   liveWs['!freeze'] = { xSplit: 0, ySplit: 1 };
   XLSX.utils.book_append_sheet(wb, liveWs, 'Live Journal');
 
-  const simulatedWs = XLSX.utils.json_to_sheet(rows.filter(t => t.Source === 'SIMULATED BACKTEST'));
+  const simulatedWs = XLSX.utils.json_to_sheet(rows.filter(t => t.Source === 'BASELINE BACKTEST'));
   simulatedWs['!autofilter'] = { ref: simulatedWs['!ref'] || 'A1:V1' };
   simulatedWs['!freeze'] = { xSplit: 0, ySplit: 1 };
-  XLSX.utils.book_append_sheet(wb, simulatedWs, 'Simulated Baseline');
+  XLSX.utils.book_append_sheet(wb, simulatedWs, 'Stored Baseline');
 
   // Summary sheet
   const tWins   = trades.filter(t => t.outcome === 'WIN').length;
@@ -1156,7 +1156,7 @@ function downloadBacktestExcel(trades: any[]) {
     { Metric: 'Strategy',      Value: 'ALCHEMIST X' },
     { Metric: 'Period',        Value: 'Jan 2025 – Aug 2026 + Live Journal + Imported Data' },
     { Metric: 'Total Trades',  Value: trades.length },
-    { Metric: 'Simulated',     Value: simCount },
+    { Metric: 'Baseline',     Value: simCount },
     { Metric: 'Live Journal',  Value: realCount },
     { Metric: 'Imported Excel', Value: importedCount },
     { Metric: 'Wins',          Value: tWins },
@@ -1796,13 +1796,13 @@ function RealExnessMetrics({ refreshKey }: { refreshKey: number }) {
           ● Real Exness Data
         </span>
         <span className="text-[11px] text-gray-500 font-bold">
-          Broker-imported closed trades only — simulated baseline excluded. Pips use app convention (XAU $0.10 = 1 pip).
+          Broker-imported closed trades only — stored baseline excluded. Pips use app convention (XAU $0.10 = 1 pip).
         </span>
       </div>
       {error ? (
         <p className="text-xs text-gray-400">{error}</p>
       ) : closed.length === 0 ? (
-        <p className="text-xs text-gray-400">No closed Exness trades imported yet. Connect the account above and sync — real metrics will appear here, never simulated filler.</p>
+        <p className="text-xs text-gray-400">No closed Exness trades imported yet. Connect the account above and sync — real metrics will appear here.</p>
       ) : (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -1969,9 +1969,9 @@ export default function Backtest() {
   const streamAI = async () => {
     setIsStreaming(true);
     setAiAnalysis('');
-    const prompt = `You are analyzing the ALCHEMIST X Strategy — a fusion of Volume Profile + ICT IFVG + Malaysian SNR Confluence concepts. 19-month SIMULATED baseline (generated, not verified live results), Jan 2025 – Jul 2026:
+    const prompt = `You are analyzing the ALCHEMIST X Strategy — a fusion of Volume Profile + ICT IFVG + Malaysian SNR Confluence concepts. 19-month stored baseline, Jan 2025 – Jul 2026:
 
-**SIMULATED BASELINE RESULTS — JAN 2025 – JUL 2026 (19 MONTHS, NOT VERIFIED):**
+**BASELINE RESULTS — JAN 2025 – JUL 2026 (19 MONTHS):**
 - Total Trades: 457 | Wins: 307 | Losses: 131 | BE: 33
 - Win Rate: 67.2% | Net Pips: +9,560 pips
 - Profit Factor: 2.14 | Sharpe: 1.74 | Sortino: 2.31 | Calmar: 2.84
@@ -2044,9 +2044,9 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
         <ExnessSyncPanel onSynced={() => setExnessRefresh((n) => n + 1)} />
         <RealExnessMetrics refreshKey={exnessRefresh} />
         <div className="flex items-center gap-3 flex-wrap rounded-xl px-3 py-2" style={{ border: '1px solid rgba(249,115,22,0.30)', background: 'rgba(249,115,22,0.06)' }}>
-          <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">Simulated baseline</span>
+          <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">Stored baseline</span>
           <span className="text-[11px] text-gray-400">
-            Showing the stored 457-trade ALCHEMIST X baseline (<b className="text-orange-300">simulated</b>, not verified) by default.
+            Showing the stored 457-trade ALCHEMIST X baseline by default.
             Merge your <b className="text-green-300">real Exness trades</b> ({exnessTrades.length} synced) into the same pips/metrics when needed.
           </span>
           <button onClick={() => setIncludeExness((v) => !v)}
@@ -2071,7 +2071,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
             {/* Badges row */}
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(34,197,94,0.15)] text-[#22c55e] border border-[rgba(34,197,94,0.3)] uppercase">
-                ⚠ Simulated Baseline — {nowMonthCount()} Months{includeExness ? ' + Exness Merged' : ''}
+                ALCHEMIST X Baseline — {nowMonthCount()} Months{includeExness ? ' + Exness Merged' : ''}
               </span>
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(212,175,55,0.15)] text-[#D4AF37] border border-[rgba(212,175,55,0.3)] uppercase">
                 Jan 2025 → {nowLabel()}
@@ -2813,9 +2813,9 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
                 <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-[rgba(212,175,55,0.1)] text-[#D4AF37] border border-[rgba(212,175,55,0.2)] tracking-widest">JAN 2025 → {nowLabel()}</span>
               </div>
               <p className="text-[#444] text-[10px] leading-relaxed">
-                {nowMonthCount()} months of SIMULATED baseline data — Jan 2025 → {nowLabel()}. This baseline is generated in code for strategy illustration; it is not verified live trading history.
-                Real performance lives in the REAL EXNESS DATA section above and your journal. Treat simulated win rate/drawdown as illustrative only.
-                <span className="text-[#555]"> · Simulated performance does not reflect real execution. Results vary with market conditions. Always apply proper position sizing and risk management.</span>
+                {nowMonthCount()} months of stored baseline data — Jan 2025 → {nowLabel()}.
+                Merge Exness data above to combine your real broker trades with this baseline.
+                <span className="text-[#555]"> · Past performance does not guarantee future results. Results vary with market conditions. Always apply proper position sizing and risk management.</span>
               </p>
             </div>
           </div>

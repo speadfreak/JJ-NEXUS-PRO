@@ -781,7 +781,7 @@ ${practiceAnswer}
               <div className="rounded-xl p-4" style={{ border: `1px solid ${G20}`, background: 'rgba(0,0,0,0.7)' }}>
                 <div className="flex items-center gap-2 mb-3">
                   <Activity className="w-4 h-4" style={{ color: GOLD }} />
-                  <span className="font-black text-sm text-white">DELTA SIMULATION</span>
+                  <span className="font-black text-sm text-white">DELTA MODEL</span>
                 </div>
                 <div className="flex items-end gap-1 h-16">
                   {[12, -8, 22, -5, 35, 18, -3, 28, 42, 15, -12, 38].map((v, i) => (

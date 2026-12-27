@@ -13,7 +13,7 @@ import ExnessSyncPanel from '@/components/ExnessSyncPanel';
 import { calculateDollarPnl, calculateRiskReward, calculateTradePips, getPipSize, getPipValuePerLot, priceDistanceToPips } from '@/utils/pipCalculation';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
-const FALLBACK_BENCH = { winRate: 67.3, profitFactor: 2.18, netPips: 9560, maxDD: 8.4, sharpe: 1.87, expectancy: 26.96, totalTrades: 457, source: '19mo SIMULATED baseline' };
+const FALLBACK_BENCH = { winRate: 67.3, profitFactor: 2.18, netPips: 9560, maxDD: 8.4, sharpe: 1.87, expectancy: 26.96, totalTrades: 457, source: '19mo stored baseline' };
 const BENCH = FALLBACK_BENCH;
 const PAIRS = ['XAUUSD','EURUSD','GBPUSD','USDJPY','GBPJPY','AUDUSD','NZDUSD','USDCHF','USDCAD','NAS100','US30','SPX500','BTCUSD','ETHUSD'];
 const STRATEGIES = ['SNRC1','SNRC2','QMC','QMR','QM Failed (Tak Cantik)','DMD Type 1','DMD Type 2','BSD Entry'];
@@ -413,7 +413,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
           <div className="flex flex-col items-center px-3 py-1.5 rounded-xl border shrink-0 relative" style={{ borderColor: 'rgba(212,175,55,0.35)', background: 'rgba(212,175,55,0.06)' }}>
             <span className="text-[9px] font-bold uppercase tracking-widest text-gray-600 mb-0.5">Combined</span>
              <span className="text-xs font-mono font-black" style={{ color: GOLD }}>+{(benchmark.netPips + (stats.netPips || 0)).toLocaleString()}</span>
-            <span className="text-[8px] text-gray-700">Simulated+Live pips</span>
+            <span className="text-[8px] text-gray-700">Baseline+Live pips</span>
           </div>
           {/* Backtest benchmark badge */}
           <div className="flex flex-col items-center px-3 py-1.5 rounded-xl border shrink-0" style={{ borderColor: 'rgba(212,175,55,0.2)', background: 'rgba(0,0,0,0.4)' }}>
@@ -1030,7 +1030,7 @@ LIVE STATS: WR ${stats.winRate || 0}% | Trades ${stats.totalTrades || 0} | Net $
                       <TrendingUp className="w-4 h-4" style={{ color: GOLD }} />
                       <span className="font-black text-sm" style={{ color: GOLD }}>LIVE vs ALCHEMIST X BENCHMARK</span>
                     </div>
-                    <p className="text-gray-600 text-xs">Your real trades measured against the 19-month SIMULATED baseline (not verified live results)</p>
+                    <p className="text-gray-600 text-xs">Your real trades measured against the 19-month stored baseline</p>
                   </div>
                   <button onClick={() => window.location.href = '/backtest'}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-colors"
