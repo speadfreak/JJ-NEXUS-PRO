@@ -235,12 +235,39 @@ const STRENGTH_PAIRS = [
 ];
 
 async function fetchDailyCloses(pair: string): Promise<number[]> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair + "=X")}?range=3mo&interval=1d`;
-  const resp = await fetch(url, { headers: { "User-Agent": BROWSER_UA, Accept: "application/json" }, signal: AbortSignal.timeout(12000) });
-  if (!resp.ok) throw new Error(`Yahoo ${resp.status} ${pair}`);
+  let lastError = "";
+  for (const host of ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
+    try {
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(pair + "=X")}?range=3mo&interval=1d`;
+      const resp = await fetch(url, { headers: { "User-Agent": BROWSER_UA, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+      if (!resp.ok) { lastError = `Yahoo ${resp.status} ${pair}`; continue; }
+      const json = (await resp.json()) as any;
+      const closes = json?.chart?.result?.[0]?.indicators?.quote?.[0]?.close ?? [];
+      const clean = closes.filter((v: any) => typeof v === "number" && v > 0);
+      if (clean.length > 22) return clean;
+      lastError = `Yahoo short series ${pair}`;
+    } catch (e: any) { lastError = e?.message || `Yahoo failed ${pair}`; }
+  }
+  throw new Error(lastError);
+}
+
+/** ECB reference-rate fallback (Frankfurter): one request, derive all crosses. */
+async function fetchFrankfurterSeries(): Promise<{ pair: string; closes: number[] }[]> {
+  const end = new Date();
+  const start = new Date(Date.now() - 45 * 86400_000);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  const url = `https://api.frankfurter.dev/v1/${fmt(start)}..${fmt(end)}?base=USD&symbols=EUR,GBP,JPY,CHF,AUD,NZD,CAD`;
+  const resp = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(15000) });
+  if (!resp.ok) throw new Error(`Frankfurter ${resp.status}`);
   const json = (await resp.json()) as any;
-  const closes = json?.chart?.result?.[0]?.indicators?.quote?.[0]?.close ?? [];
-  return closes.filter((v: any) => typeof v === "number" && v > 0);
+  const dates = Object.keys(json.rates ?? {}).sort();
+  if (dates.length < 23) throw new Error(`Frankfurter short series ${dates.length}`);
+  // USD value of one unit of each currency per date (USD itself = 1).
+  const usdValue = (code: string, date: string) => code === "USD" ? 1 : 1 / json.rates[date][code];
+  return STRENGTH_PAIRS.map(pair => ({
+    pair,
+    closes: dates.map(date => usdValue(pair.slice(0, 3), date) / usdValue(pair.slice(3), date)),
+  }));
 }
 
 router.get("/currency-strength", async (req, res) => {
@@ -249,8 +276,19 @@ router.get("/currency-strength", async (req, res) => {
       res.json({ ...strengthCache.data, cached: true });
       return;
     }
-    const settled = await Promise.allSettled(STRENGTH_PAIRS.map(async pair => ({ pair, closes: await fetchDailyCloses(pair) })));
-    const series = settled.flatMap(r => (r.status === "fulfilled" && r.value.closes.length > 22 ? [r.value] : []));
+    // Batched Yahoo (7 at a time — 28 parallel requests get throttled on some hosts),
+    // then ECB reference-rate fallback in a single request.
+    let series: { pair: string; closes: number[] }[] = [];
+    let source = "Yahoo Finance daily closes";
+    for (let i = 0; i < STRENGTH_PAIRS.length; i += 7) {
+      const batch = STRENGTH_PAIRS.slice(i, i + 7);
+      const settled = await Promise.allSettled(batch.map(async pair => ({ pair, closes: await fetchDailyCloses(pair) })));
+      series.push(...settled.flatMap(r => (r.status === "fulfilled" ? [r.value] : [])));
+    }
+    if (series.length < 14) {
+      series = await fetchFrankfurterSeries();
+      source = "ECB reference rates (Frankfurter)";
+    }
     if (series.length < 7) throw new Error(`Only ${series.length}/28 crosses available`);
     const horizons = { d1: 1, w1: 5, m1: 21 } as const;
     const pairReturns: Record<string, Record<keyof typeof horizons, number>> = {};
@@ -293,7 +331,7 @@ router.get("/currency-strength", async (req, res) => {
       return { pair, direction: diffs.w1 >= 0 ? "BUY" : "SELL", score, alignment: aligned, diffs: Object.fromEntries(Object.entries(diffs).map(([k, v]) => [k, Math.round(v * 1000) / 1000])), returns: pairReturns[pair] };
     }).sort((a, b) => b.score - a.score);
     const data = {
-      source: "Yahoo Finance daily closes",
+      source,
       pairsUsed: series.length,
       fetchedAt: new Date().toISOString(),
       currencies: currencies.sort((a: any, b: any) => b.w1 - a.w1),
@@ -303,6 +341,7 @@ router.get("/currency-strength", async (req, res) => {
     strengthCache = { data, timestamp: Date.now() };
     res.json({ ...data, cached: false });
   } catch (err: any) {
+    if (strengthCache) { res.json({ ...strengthCache.data, cached: true, stale: true }); return; }
     res.status(502).json({ error: err.message || "Currency strength unavailable" });
   }
 });
