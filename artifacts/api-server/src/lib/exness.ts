@@ -314,32 +314,58 @@ export function profitCurrency(deal: ExnessDeal): string | null {
   return null;
 }
 
-/** Recursively search a limits payload for history age/range values. */
+/**
+ * Parse history age/range from the limits payload.
+ * Limits are PER-OPERATION (limits.rest.endpoints[].limits), so the deals
+ * operation's own values win; otherwise fall back to the smallest values
+ * seen anywhere (conservative — never request a window Exness rejects with
+ * REQUEST_INVALID_TIME_RANGE).
+ */
 export function parseHistoryLimits(limits: unknown): { ageDays: number; rangeDays: number } {
-  let ageDays = 365;
-  let rangeDays = 31;
-  const walk = (node: unknown, keyHint: string): void => {
-    if (node == null || typeof node !== "object") return;
-    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-      const k = key.toLowerCase();
-      if (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) {
-        const n = Number(value);
-        if (Number.isFinite(n) && n > 0) {
-          if (k.includes("history") && k.includes("age")) ageDays = Math.floor(n);
-          else if (k.includes("history") && (k.includes("range") || k.includes("window") || k.includes("span"))) {
-            rangeDays = Math.floor(n);
-          } else if (keyHint.includes("history") && k === "age_days") ageDays = Math.floor(n);
-          else if (keyHint.includes("history") && k === "range_days") rangeDays = Math.floor(n);
-        }
-      }
-      if (value && typeof value === "object") walk(value, k);
-    }
+  const ages: number[] = [];
+  const ranges: number[] = [];
+  let dealsAge: number | null = null;
+  let dealsRange: number | null = null;
+
+  const readPair = (node: any): { age: number | null; range: number | null } => {
+    if (!node || typeof node !== "object") return { age: null, range: null };
+    const age = Number(node.history_age_days);
+    const range = Number(node.history_range_days);
+    return {
+      age: Number.isFinite(age) && age > 0 ? Math.floor(age) : null,
+      range: Number.isFinite(range) && range > 0 ? Math.floor(range) : null,
+    };
   };
-  walk(limits, "");
-  // Sanity clamps — never request absurd windows.
-  ageDays = Math.min(Math.max(ageDays, 1), 3650);
-  rangeDays = Math.min(Math.max(rangeDays, 1), 366);
-  return { ageDays, rangeDays };
+
+  const walk = (node: unknown): void => {
+    if (node == null || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    const obj = node as Record<string, any>;
+    const { age, range } = readPair(obj);
+    if (age) ages.push(age);
+    if (range) ranges.push(range);
+    // Operation entry: { path/method..., limits: { history_age_days, history_range_days } }
+    const pathHint = String(obj.path ?? obj.operation ?? obj.name ?? "");
+    if (pathHint.includes("/deals") && obj.limits) {
+      const pair = readPair(obj.limits);
+      if (pair.age) dealsAge = pair.age;
+      if (pair.range) dealsRange = pair.range;
+    }
+    Object.values(obj).forEach(walk);
+  };
+  walk(limits);
+
+  const ageDays = dealsAge ?? (ages.length ? Math.min(...ages) : 365);
+  const rangeDays = dealsRange ?? (ranges.length ? Math.min(...ranges) : 31);
+  return {
+    ageDays: Math.min(Math.max(ageDays, 1), 3650),
+    rangeDays: Math.min(Math.max(rangeDays, 1), 366),
+  };
+}
+
+/** RFC3339 UTC without fractional seconds, matching Exness examples. */
+export function rfc3339(date: Date): string {
+  return date.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 // ─── Client ──────────────────────────────────────────────────────────────────
@@ -444,7 +470,7 @@ export class ExnessClient {
    */
   async getDeals(from: Date, to: Date, rangeDays: number): Promise<ExnessDealItem[]> {
     const items: ExnessDealItem[] = [];
-    const windowMs = Math.max(1, rangeDays) * 24 * 60 * 60 * 1000;
+    const windowMs = Math.max(60 * 60 * 1000, Math.max(1, rangeDays) * 24 * 60 * 60 * 1000 - 60 * 60 * 1000); // stay strictly inside history_range_days
     let cursorFrom = from.getTime();
     const end = to.getTime();
     while (cursorFrom < end) {
@@ -456,8 +482,8 @@ export class ExnessClient {
         if (cursor) {
           params.set("cursor", cursor);
         } else {
-          params.set("from", new Date(cursorFrom).toISOString());
-          params.set("to", new Date(windowTo).toISOString());
+          params.set("from", rfc3339(new Date(cursorFrom)));
+          params.set("to", rfc3339(new Date(windowTo)));
         }
         params.set("limit", "200");
         const path = `/v1/history/accounts/${encodeURIComponent(this.config.accountId)}/deals?${params.toString()}`;
@@ -475,7 +501,7 @@ export class ExnessClient {
   /** Orders history — optional enrichment (SL/TP). Never throws fatally. */
   async getOrdersHistory(from: Date, to: Date, rangeDays: number): Promise<any[]> {
     const items: any[] = [];
-    const windowMs = Math.max(1, rangeDays) * 24 * 60 * 60 * 1000;
+    const windowMs = Math.max(60 * 60 * 1000, Math.max(1, rangeDays) * 24 * 60 * 60 * 1000 - 60 * 60 * 1000); // stay strictly inside history_range_days
     let cursorFrom = from.getTime();
     const end = to.getTime();
     while (cursorFrom < end) {
@@ -485,8 +511,8 @@ export class ExnessClient {
         const params = new URLSearchParams();
         if (cursor) params.set("cursor", cursor);
         else {
-          params.set("from", new Date(cursorFrom).toISOString());
-          params.set("to", new Date(windowTo).toISOString());
+          params.set("from", rfc3339(new Date(cursorFrom)));
+          params.set("to", rfc3339(new Date(windowTo)));
         }
         params.set("limit", "200");
         const path = `/v1/history/accounts/${encodeURIComponent(this.config.accountId)}/orders?${params.toString()}`;
@@ -804,8 +830,10 @@ async function doSync(options: { days?: number }): Promise<ExnessSyncResult> {
     const accessPoint = await client.discoverAccessPoint();
     const limits = await client.getLimits().catch(() => ({ raw: null, ageDays: 365, rangeDays: 31 }));
     const days = Math.min(requestedDays, limits.ageDays);
-    const to = new Date();
-    const from = new Date(to.getTime() - days * 24 * 60 * 60 * 1000);
+    // End 2 minutes in the past (server clock skew) and start 1 hour inside
+    // the history-age boundary so Exness never rejects the range.
+    const to = new Date(Date.now() - 2 * 60 * 1000);
+    const from = new Date(to.getTime() - days * 24 * 60 * 60 * 1000 + 60 * 60 * 1000);
 
     const [dealItems, snapshot] = await Promise.all([
       client.getDeals(from, to, limits.rangeDays),

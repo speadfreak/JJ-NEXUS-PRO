@@ -1839,7 +1839,7 @@ export default function Backtest() {
   const [tradePage, setTradePage] = useState(0);
   const [aiAnalysis, setAiAnalysis] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
-  const [includeExness, setIncludeExness] = useState(true);
+  const [includeExness, setIncludeExness] = useState(false);
   const [exnessRefresh, setExnessRefresh] = useState(0);
   const PAGE_SIZE = 20;
   const { stats: journalStats, trades: journalTrades, loading: journalLoading, lastUpdated } = useJournalStats();
@@ -1895,9 +1895,9 @@ export default function Backtest() {
 
   const exnessTrades = useMemo(() => realTrades.filter((t: any) => t.source === 'EXNESS'), [realTrades]);
   const manualTrades = useMemo(() => realTrades.filter((t: any) => t.source !== 'EXNESS'), [realTrades]);
-  // Headline metrics: real Exness broker trades (included by default) + manual journal + imports.
-  // The simulated 457-trade baseline is never merged into headline metrics.
-  const combinedTrades = useMemo(() => includeExness ? [...exnessTrades, ...manualTrades, ...importedTrades] : [...manualTrades, ...importedTrades], [exnessTrades, manualTrades, importedTrades, includeExness]);
+  // Default view: the stored ALCHEMIST X baseline (simulated, not verified) + manual journal + imports,
+  // exactly as before. Toggle merges real Exness broker trades into the same metrics/pips.
+  const combinedTrades = useMemo(() => includeExness ? [...ALL_TRADES, ...exnessTrades, ...manualTrades, ...importedTrades] : [...ALL_TRADES, ...manualTrades, ...importedTrades], [exnessTrades, manualTrades, importedTrades, includeExness]);
 
   // ── REAL computed metrics from ALL trade data (no hardcoded values) ──────
   const metrics = useMemo(() => computeMetrics(combinedTrades as MetricTrade[]), [combinedTrades]);
@@ -2043,16 +2043,16 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
       <div className="max-w-[1700px] mx-auto p-4 flex flex-col gap-5">
         <ExnessSyncPanel onSynced={() => setExnessRefresh((n) => n + 1)} />
         <RealExnessMetrics refreshKey={exnessRefresh} />
-        <div className="flex items-center gap-3 flex-wrap rounded-xl px-3 py-2" style={{ border: '1px solid rgba(34,197,94,0.35)', background: 'rgba(34,197,94,0.06)' }}>
-          <span className="text-[11px] font-black uppercase tracking-widest text-[#22c55e]">● Exness data</span>
+        <div className="flex items-center gap-3 flex-wrap rounded-xl px-3 py-2" style={{ border: '1px solid rgba(249,115,22,0.30)', background: 'rgba(249,115,22,0.06)' }}>
+          <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">Simulated baseline</span>
           <span className="text-[11px] text-gray-400">
-            Headline metrics include your <b className="text-green-300">real Exness broker trades</b> ({exnessTrades.length} synced)
-            plus manual journal trades. The simulated baseline is excluded.
+            Showing the stored 457-trade ALCHEMIST X baseline (<b className="text-orange-300">simulated</b>, not verified) by default.
+            Merge your <b className="text-green-300">real Exness trades</b> ({exnessTrades.length} synced) into the same pips/metrics when needed.
           </span>
           <button onClick={() => setIncludeExness((v) => !v)}
             className="ml-auto px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider"
             style={includeExness ? { background: '#22c55e', color: '#000' } : { border: '1px solid rgba(34,197,94,0.5)', color: '#22c55e' }}>
-            {includeExness ? 'Exness: included' : 'Include Exness'}
+            {includeExness ? 'Exness: merged' : 'Merge Exness data'}
           </button>
         </div>
 
@@ -2071,7 +2071,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
             {/* Badges row */}
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(34,197,94,0.15)] text-[#22c55e] border border-[rgba(34,197,94,0.3)] uppercase">
-                ● Real Exness + Journal Data
+                ⚠ Simulated Baseline — {nowMonthCount()} Months{includeExness ? ' + Exness Merged' : ''}
               </span>
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(212,175,55,0.15)] text-[#D4AF37] border border-[rgba(212,175,55,0.3)] uppercase">
                 Jan 2025 → {nowLabel()}

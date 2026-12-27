@@ -90,6 +90,14 @@ test("maskAccountId and parseHistoryLimits", () => {
     parseHistoryLimits({ rest: { history_age_days: 180, history_range_days: 7 } }),
     { ageDays: 180, rangeDays: 7 },
   );
+  // Per-operation limits: deals operation wins over other operations.
+  assert.deepEqual(
+    parseHistoryLimits({ limits: { rest: { endpoints: [
+      { path: "/v1/history/accounts/{account_id}/deals", limits: { history_age_days: 90, history_range_days: 7 } },
+      { path: "/v1/market/candles", limits: { history_age_days: 365, history_range_days: 31 } },
+    ] } } }),
+    { ageDays: 90, rangeDays: 7 },
+  );
 });
 
 test("pip convention: XAU 0.10, FX 0.0001, JPY 0.01", () => {
