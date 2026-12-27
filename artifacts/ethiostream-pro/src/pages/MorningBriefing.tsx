@@ -6,6 +6,8 @@ import { useLivePrices, formatPriceForSymbol } from '@/utils/priceEngine'
 import { callAlchemistAI } from '@/utils/freeAI'
 import { exportAnalysisPDF } from '@/utils/pdfExport'
 import ReactMarkdown from 'react-markdown'
+import { loadConfluenceContext, type ConfluenceContext } from '@/utils/confluenceContext'
+import { analyzeMsnr, type MsnrAnalysis } from '@/utils/msnrEngine'
 
 // ── Session definitions (UTC) ──────────────────────────────────────────────────
 const SESSIONS = [
@@ -60,18 +62,6 @@ function Countdown({ targetUtcH }: { targetUtcH: number }) {
   return <span className="font-mono font-black tabular-nums">{display}</span>
 }
 
-// ── Price config (simulated 24h % change for display) ─────────────────────────
-const PRICE_META: Record<string, { change: number; trend: 'up' | 'down' | 'flat' }> = {
-  XAUUSD:  { change:  0.38, trend: 'up' },
-  EURUSD:  { change: -0.14, trend: 'down' },
-  GBPUSD:  { change:  0.22, trend: 'up' },
-  USDJPY:  { change:  0.29, trend: 'up' },
-  GBPJPY:  { change:  0.51, trend: 'up' },
-  US30:    { change: -0.09, trend: 'down' },
-  NAS100:  { change:  0.72, trend: 'up' },
-  BTCUSD:  { change:  1.18, trend: 'up' },
-}
-
 const PAIRS = ['XAUUSD','EURUSD','GBPUSD','USDJPY','GBPJPY','US30','NAS100','BTCUSD'] as const
 
 // ── Main component ─────────────────────────────────────────────────────────────
@@ -82,6 +72,12 @@ export default function MorningBriefing() {
   const [generatedAt, setGeneratedAt] = useState<Date | null>(null)
   const [copied, setCopied] = useState(false)
   const [utcH, setUtcH] = useState(new Date().getUTCHours())
+  const [confluenceCtx, setConfluenceCtx] = useState<ConfluenceContext | null>(null)
+  const [goldMsnr, setGoldMsnr] = useState<MsnrAnalysis | null>(null)
+  useEffect(() => {
+    loadConfluenceContext().then(setConfluenceCtx).catch(() => {})
+    analyzeMsnr('XAUUSD', 'H4').then(setGoldMsnr).catch(() => {})
+  }, [])
 
   useEffect(() => {
     const id = setInterval(() => setUtcH(new Date().getUTCHours()), 60_000)
@@ -100,6 +96,10 @@ export default function MorningBriefing() {
       .join('\n')
 
     try {
+      const ctx = confluenceCtx ?? await loadConfluenceContext().catch(() => null)
+      if (ctx) setConfluenceCtx(ctx)
+      const msnr = goldMsnr ?? await analyzeMsnr('XAUUSD', 'H4').catch(() => null)
+      if (msnr) setGoldMsnr(msnr)
       const res = await callAlchemistAI(`
 Generate a PROFESSIONAL, CINEMATIC morning trading briefing for JJ Nexus Pro — an elite Forex/Gold trader using ICT Smart Money Concepts, Volume Profile (IFVG, VP POC, VAH/VAL), and Alchemist X strategy.
 
@@ -109,6 +109,10 @@ CURRENT SESSION: ${sessionInfo.name}
 
 LIVE PRICES (use these exact figures):
 ${priceLines}
+
+${ctx ? ctx.brief('XAUUSD') : 'Fundamental confluence data unavailable — say so, do not invent.'}
+
+${msnr ? msnr.brief : 'MSNR gold data unavailable — say so, do not invent levels.'}
 
 ⚠️ GOLD (XAUUSD) TRADES AT $4,700+ in August 2026 — never reference old $2,000–$3,000 prices.
 
@@ -327,8 +331,10 @@ Every line must be specific and tradeable. No fluff.
       {/* ── LIVE PRICE STRIP ── */}
       <div className="grid grid-cols-4 lg:grid-cols-8 gap-2">
         {PAIRS.map(pair => {
-          const meta = PRICE_META[pair]
-          const isUp = meta.trend === 'up'
+          const baseCcy = pair === 'XAUUSD' ? 'USD' : pair.slice(0, 3)
+          const change = confluenceCtx?.currencies.find(c => c.code === baseCcy)?.strength1D ?? null
+          const signedChange = pair === 'XAUUSD' && change !== null ? -change : change
+          const isUp = (signedChange ?? 0) >= 0
           return (
             <div key={pair}
               className="rounded-xl p-2.5 text-center relative overflow-hidden transition-all duration-200 hover:scale-[1.03] cursor-default"
@@ -348,13 +354,44 @@ Every line must be specific and tradeable. No fluff.
                   {isUp
                     ? <TrendingUp className="w-2.5 h-2.5" />
                     : <TrendingDown className="w-2.5 h-2.5" />}
-                  <span className="text-[8px] font-bold">{isUp ? '+' : ''}{meta.change}%</span>
+                  <span className="text-[8px] font-bold">{signedChange === null ? 'strength —' : `${signedChange >= 0 ? '+' : ''}${signedChange}% 1D`}</span>
                 </div>
               </div>
             </div>
           )
         })}
       </div>
+
+      {/* ── LIVE CONFLUENCE STRIP ── */}
+      {confluenceCtx && (
+        <div className="rounded-2xl p-4" style={{ border: '1px solid rgba(212,175,55,0.25)', background: 'linear-gradient(135deg, rgba(212,175,55,0.07), rgba(0,0,0,0.7))' }}>
+          <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+            <span className="font-black text-xs tracking-widest text-[var(--gold)]">⚡ LIVE CONFLUENCE — FUNDAMENTALS × MSNR</span>
+            <span className="text-[9px] text-gray-600">{confluenceCtx.sources.join(' · ')}</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {confluenceCtx.currencies.map(c => (
+              <span key={c.code} className={`px-2 py-1 rounded-lg text-[10px] font-black border ${c.score >= 15 ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : c.score <= -15 ? 'text-red-300 border-red-500/40 bg-red-500/10' : 'text-yellow-300 border-yellow-500/30 bg-yellow-500/10'}`}>
+                {c.code} {c.score >= 0 ? '+' : ''}{c.score}
+              </span>
+            ))}
+            <span className="px-2 py-1 rounded-lg text-[10px] font-black border border-[rgba(212,175,55,0.5)] text-[var(--gold)]">
+              XAUUSD fundamental {confluenceCtx.pairBias('XAUUSD').bias} {confluenceCtx.pairBias('XAUUSD').score}
+            </span>
+            {goldMsnr && (
+              <span className="px-2 py-1 rounded-lg text-[10px] font-black border border-white/15 text-white">
+                🇲🇾 Gold MSNR H4 {goldMsnr.trend} · {goldMsnr.pattern} · {goldMsnr.score}
+              </span>
+            )}
+            {confluenceCtx.upcomingHigh.slice(0, 2).map(e => (
+              <span key={e.title + e.date} className="px-2 py-1 rounded-lg text-[10px] font-bold border border-red-500/40 text-red-300">
+                ⚠ {e.country} {e.title} ~{e.hoursAway}h
+              </span>
+            ))}
+          </div>
+          {goldMsnr && <p className="mt-2 text-[11px] text-gray-400 leading-relaxed">{goldMsnr.storyline}</p>}
+        </div>
+      )}
 
       {/* ── MAIN BRIEFING CARD ── */}
       <div className="rounded-2xl overflow-hidden"

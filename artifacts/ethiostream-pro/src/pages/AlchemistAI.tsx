@@ -13,6 +13,8 @@ import ReactMarkdown from 'react-markdown';
 import { useLivePrices, formatPriceForSymbol } from '@/utils/priceEngine';
 import { alchemistConfluenceAI } from '@/utils/specializedAI';
 import { getMasterConfluence, savePageAnalysis, type PageAnalysis } from '@/utils/confluenceStore';
+import { loadConfluenceContext, type ConfluenceContext } from '@/utils/confluenceContext';
+import { analyzeMsnr, type MsnrAnalysis } from '@/utils/msnrEngine';
 
 const PAIRS = [
   'XAUUSD','EURUSD','GBPUSD','USDJPY','GBPJPY','EURJPY','AUDUSD',
@@ -45,7 +47,7 @@ function getAIHeaders(): Record<string, string> {
 
 function getActiveProviderName(): string {
   if (typeof window === 'undefined') return 'Neural Core';
-  if (localStorage.getItem('jjnexus_groq_key')) return 'Groq · Llama 3.3 70B';
+  if (localStorage.getItem('jjnexus_groq_key')) return 'Groq · GPT-OSS 120B';
   if (localStorage.getItem('jjnexus_openrouter_key')) return 'OpenRouter';
   if (localStorage.getItem('jjnexus_github_token')) return 'GitHub Models';
   if (localStorage.getItem('jjnexus_api_key')) return 'Anthropic Claude';
@@ -102,22 +104,7 @@ function SignalGauge({ score, size = 72 }: { score: number; size?: number }) {
 // ── Market news panel ──────────────────────────────────────────────────────
 interface NewsItem { title: string; source: string; time: string; sentiment: 'BULL' | 'BEAR' | 'NEUTRAL'; url?: string; }
 
-const MOCK_NEWS: NewsItem[] = [
-  { title: 'Fed Chair signals cautious approach to rate cuts as inflation data remains elevated', source: 'Reuters', time: '2h ago', sentiment: 'BEAR' },
-  { title: 'Gold surges on safe-haven demand amid geopolitical uncertainty', source: 'Bloomberg', time: '3h ago', sentiment: 'BULL' },
-  { title: 'EUR/USD consolidates near key support as ECB rhetoric softens', source: 'FXStreet', time: '4h ago', sentiment: 'NEUTRAL' },
-  { title: 'GBP strengthens after better-than-expected UK PMI data', source: 'ForexFactory', time: '5h ago', sentiment: 'BULL' },
-  { title: 'DXY holds above 100 as Treasury yields stabilize', source: 'Reuters', time: '6h ago', sentiment: 'NEUTRAL' },
-  { title: 'USD/JPY approaches critical resistance zone at 158.00', source: 'DailyFX', time: '7h ago', sentiment: 'NEUTRAL' },
-];
-
-const ECONOMIC_EVENTS = [
-  { time: '08:30', currency: 'USD', impact: 3, event: 'Non-Farm Payrolls', forecast: '180K', prev: '206K' },
-  { time: '10:00', currency: 'USD', impact: 2, event: 'ISM Manufacturing PMI', forecast: '48.8', prev: '48.5' },
-  { time: '12:30', currency: 'EUR', impact: 2, event: 'ECB Monetary Policy Meeting', forecast: '—', prev: '—' },
-  { time: '14:30', currency: 'GBP', impact: 1, event: 'BOE Gov Bailey Speech', forecast: '—', prev: '—' },
-  { time: '18:00', currency: 'USD', impact: 2, event: 'FOMC Meeting Minutes', forecast: '—', prev: '—' },
-];
+const MOCK_NEWS: NewsItem[] = [];
 
 // ── Multi-pair scanner ─────────────────────────────────────────────────────
 const SCANNER_PAIRS = ['XAUUSD','EURUSD','GBPUSD','USDJPY','GBPJPY'];
@@ -165,7 +152,10 @@ export default function AlchemistAI() {
   const [scanResults, setScanResults] = useState<Record<string, { bias: string; score: number; loading: boolean }>>({});
 
   // Intel
-  const [newsItems] = useState<NewsItem[]>(MOCK_NEWS);
+  const [newsItems, setNewsItems] = useState<NewsItem[]>(MOCK_NEWS);
+  const [confluenceCtx, setConfluenceCtx] = useState<ConfluenceContext | null>(null);
+  const [msnr, setMsnr] = useState<MsnrAnalysis | null>(null);
+  const [panelWidth, setPanelWidth] = useState<'normal' | 'wide' | 'full'>('normal');
   const [selectedDate] = useState(new Date().toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric' }));
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -282,6 +272,26 @@ export default function AlchemistAI() {
   useEffect(() => { runFullAnalysis(); }, [pair, timeframe]);
   useEffect(() => { setMasterConf(getMasterConfluence(pair)); setMasterResult(''); setMasterSaved(false); }, [pair]);
   useEffect(() => {
+    let cancelled = false;
+    loadConfluenceContext().then(ctx => { if (!cancelled) setConfluenceCtx(ctx); }).catch(() => {});
+    fetch('/api/proxy/fxstreet-news', { signal: AbortSignal.timeout(15000) })
+      .then(r => r.ok ? r.json() : [])
+      .then((items: any[]) => {
+        if (cancelled || !Array.isArray(items)) return;
+        setNewsItems(items.slice(0, 8).map(n => ({
+          title: n.title, source: n.category || 'Live', url: n.link,
+          time: n.timestamp ? `${Math.max(1, Math.round((Date.now() - n.timestamp) / 60000))}m ago` : '',
+          sentiment: 'NEUTRAL' as const,
+        })));
+      }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    analyzeMsnr(pair, timeframe).then(result => { if (!cancelled) setMsnr(result); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [pair, timeframe]);
+  useEffect(() => {
     const handler = () => setMasterConf(getMasterConfluence(pair));
     window.addEventListener('confluenceUpdate', handler);
     return () => window.removeEventListener('confluenceUpdate', handler);
@@ -366,6 +376,11 @@ export default function AlchemistAI() {
   };
 
   // ── Chat ────────────────────────────────────────────────────────────────────
+  const liveContextBlock = () => [
+    confluenceCtx ? confluenceCtx.brief(pair) : 'Fundamental confluence data still loading — do not invent it.',
+    msnr ? msnr.brief : 'MSNR engine data still loading — do not invent levels.',
+  ].join('\n\n');
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatInput.trim() || isChatStreaming || !conversationId) return;
@@ -375,7 +390,7 @@ export default function AlchemistAI() {
     if (selectedModel === 'alchemist') {
       const started = performance.now();
       try {
-        const context = `[${pair} ${timeframe}${livePrice > 0 ? ` · live price ${formatPriceForSymbol(pair, livePrice)}` : ''}]\n\n${input}`;
+        const context = `[${pair} ${timeframe}${livePrice > 0 ? ` · live price ${formatPriceForSymbol(pair, livePrice)}` : ''}]\n\n${liveContextBlock()}\n\nUSER QUESTION: ${input}`;
         const response = await fetch('/api/alchemist/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -406,7 +421,7 @@ export default function AlchemistAI() {
       const priceCtx = livePrice > 0 ? ` (Live: ${pair}=${formatPriceForSymbol(pair, livePrice)})` : '';
       const res = await fetch(`/api/anthropic/conversations/${conversationId}/messages`, {
         method: 'POST', headers: getAIHeaders(),
-        body: JSON.stringify({ content: `[${pair} ${timeframe}${priceCtx}]\n\n${input}` }),
+        body: JSON.stringify({ content: `[${pair} ${timeframe}${priceCtx}]\n\n${liveContextBlock()}\n\nUSER QUESTION: ${input}` }),
       });
       if (!res.body) throw new Error('No stream');
       const reader = res.body.getReader(); const decoder = new TextDecoder(); let full = ''; let buf = '';
@@ -449,6 +464,9 @@ export default function AlchemistAI() {
   const BiasIcon = confluenceData?.bias === 'BULLISH' ? TrendingUp : confluenceData?.bias === 'BEARISH' ? TrendingDown : Minus;
   const signalContext = `Pair: ${pair}. Timeframe: ${timeframe}. Live price: ${livePrice > 0 ? formatPriceForSymbol(pair, livePrice) : 'unavailable'}. Current bias: ${confluenceData?.bias || 'not measured'}. Confluence score: ${confluenceData?.score ?? 'not measured'}/100. Summary: ${confluenceData?.summary || 'no summary returned'}. Trade idea: ${confluenceData?.tradeIdea ? JSON.stringify(confluenceData.tradeIdea) : 'none returned'}.`;
   const presetPrompts: [string, string][] = [
+    ['MSNR Deep', `Deep Malaysian S/R analysis for ${pair} ${timeframe}: storyline, fresh vs unfresh zones, Classic A/V, SBR/RBS flips, nearest level reaction plan, invalidation. Use the MSNR engine + fundamental confluence data injected with this message.`],
+    ['Fundamental Confluence', `Confluence the fundamentals for ${pair}: policy-rate differential, currency strength 1D/1W/1M, calendar surprises and upcoming HIGH risk, headlines. Verdict: aligned or conflicting with the MSNR technical bias, and the no-trade condition.`],
+    ['Full Battle Plan', `Full battle plan for ${pair} ${timeframe}: MSNR storyline + fundamental confluence + calendar risk timing. Entry zone, invalidation, targets from mapped levels, position sizing logic, and what kills the idea.`],
     ['Analyze COT', `Analyze the current COT signal using the actual dashboard context below. ${signalContext} Explain each positioning condition, grade, direction, institutional logic, and what would invalidate the read. Separate weekly context from entry timing.`],
     ['SMC XAUUSD', `Perform a structured SMC analysis for the current XAUUSD context using the actual live data below. ${signalContext} Identify likely liquidity, OB/FVG structure, entry confirmation, stop, target, risk/reward, and confidence. If the data is insufficient, say so.`],
     ['COT + SMC', `Integrate the current COT context and SMC framework instead of analyzing them separately. ${signalContext} Explain where the methods align, where they conflict, the evidence count, and the conservative no-trade condition.`],
@@ -622,7 +640,7 @@ export default function AlchemistAI() {
         </div>
 
         {/* RIGHT: AI Panel */}
-        <div className="w-[360px] shrink-0 flex flex-col border-l border-[rgba(212,175,55,0.15)] relative"
+        <div className={`${panelWidth === 'full' ? 'flex-1' : panelWidth === 'wide' ? 'w-[560px]' : 'w-[360px]'} shrink-0 flex flex-col border-l border-[rgba(212,175,55,0.15)] relative transition-all duration-500`} 
           style={{ background: 'linear-gradient(180deg, rgba(8,6,2,0.98) 0%, rgba(6,5,2,1) 100%)' }}>
 
           {/* Confluence strip */}
@@ -707,6 +725,37 @@ export default function AlchemistAI() {
               {activeTab === 'analysis' && (
                 <motion.div key="analysis" initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -10 }}
                   className="flex-1 overflow-y-auto p-3 custom-scrollbar" ref={analysisRef}>
+
+                  {msnr && (
+                    <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }}
+                      className="mb-3 p-3 rounded-xl border border-[rgba(212,175,55,0.25)] bg-gradient-to-br from-[rgba(212,175,55,0.08)] to-transparent">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-[9px] text-[var(--gold)] uppercase tracking-widest font-black">🇲🇾 MSNR Engine · {msnr.candles} candles</span>
+                        <span className={`text-[9px] font-black px-2 py-0.5 rounded ${msnr.bias === 'BULLISH' ? 'bg-green-500/20 text-green-400' : msnr.bias === 'BEARISH' ? 'bg-red-500/20 text-red-400' : 'bg-yellow-500/20 text-yellow-400'}`}>
+                          {msnr.trend} · {msnr.pattern} · {msnr.score}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-300 leading-relaxed">{msnr.storyline}</p>
+                      <div className="mt-2 space-y-1">
+                        {msnr.levels.slice(0, 5).map(level => (
+                          <div key={`${level.kind}-${level.price}`} className="flex items-center gap-2 text-[10px]">
+                            <span className={`w-20 font-black ${level.price > msnr.lastPrice ? 'text-red-400' : 'text-emerald-400'}`}>{level.kind}</span>
+                            <span className="font-mono text-white">{formatPriceForSymbol(pair, level.price)}</span>
+                            <span className="text-gray-500">{level.distancePct >= 0 ? '+' : ''}{level.distancePct.toFixed(2)}% · {level.touches} touches · {level.fresh ? 'FRESH' : 'unfresh'}</span>
+                            <div className="flex-1 h-1 rounded-full bg-white/5 overflow-hidden">
+                              <div className="h-full bg-[var(--gold)]" style={{ width: `${level.strength}%` }} />
+                            </div>
+                            <span className="font-mono text-gray-500">{level.strength}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {confluenceCtx && (
+                        <p className="mt-2 text-[10px] text-gray-400">
+                          Fundamental confluence: <b className="text-white">{pair} {confluenceCtx.pairBias(pair).bias}</b> (score {confluenceCtx.pairBias(pair).score}) — {confluenceCtx.pairBias(pair).detail}
+                        </p>
+                      )}
+                    </motion.div>
+                  )}
 
                   {isAnalysisStreaming && !analysisText && (
                     <div className="flex flex-col items-center justify-center py-12">
@@ -822,11 +871,32 @@ export default function AlchemistAI() {
                           </div>
                         )}
                       </div>
+                      <div className="flex rounded border border-white/10 overflow-hidden">
+                        {(['normal', 'wide', 'full'] as const).map(w => (
+                          <button key={w} onClick={() => setPanelWidth(w)} title={`Chat width: ${w}`}
+                            className={`px-1.5 py-1 text-[9px] font-bold ${panelWidth === w ? 'bg-[rgba(212,175,55,0.25)] text-[var(--gold)]' : 'text-gray-600 hover:text-white'}`}>
+                            {w === 'normal' ? 'S' : w === 'wide' ? 'L' : 'XL'}
+                          </button>
+                        ))}
+                      </div>
                       <button onClick={handleNewChat}
                         className="flex items-center gap-1 px-2 py-1 rounded text-[9px] text-gray-600 hover:text-[var(--gold)] hover:bg-[rgba(212,175,55,0.05)] transition-colors">
                         <Plus className="w-3 h-3" /> New
                       </button>
                     </div>
+                  </div>
+                  <div className="flex gap-1.5 flex-wrap border-b border-[rgba(212,175,55,0.06)] px-3 py-1.5">
+                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${confluenceCtx ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : 'text-gray-600 border-white/10'}`}>
+                      {confluenceCtx ? `● Fundamentals live · ${pair} ${confluenceCtx.pairBias(pair).bias} ${confluenceCtx.pairBias(pair).score}` : '○ Fundamentals loading'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${msnr ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' : 'text-gray-600 border-white/10'}`}>
+                      {msnr ? `● MSNR ${msnr.trend} · ${msnr.pattern} · score ${msnr.score}` : '○ MSNR loading'}
+                    </span>
+                    {confluenceCtx?.upcomingHigh[0] && (
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-bold border text-red-300 border-red-500/40 bg-red-500/10">
+                        ⚠ {confluenceCtx.upcomingHigh[0].country} {confluenceCtx.upcomingHigh[0].title} ~{confluenceCtx.upcomingHigh[0].hoursAway}h
+                      </span>
+                    )}
                   </div>
                   <div className="flex gap-1.5 overflow-x-auto border-b border-[rgba(212,175,55,0.06)] px-3 py-2">
                     {presetPrompts.map(([label, prompt]) => (
@@ -924,22 +994,23 @@ export default function AlchemistAI() {
                       <span className="text-[9px] text-gray-600 ml-1">{selectedDate}</span>
                     </div>
                     <div className="space-y-1.5">
-                      {ECONOMIC_EVENTS.map((ev, i) => (
+                      {(confluenceCtx?.upcomingHigh ?? []).map((ev, i) => (
                         <div key={i} className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-black/20 border border-[rgba(255,255,255,0.03)]">
-                          <span className="text-[9px] font-mono text-gray-600 w-10 shrink-0">{ev.time}</span>
+                          <span className="text-[9px] font-mono text-red-400 w-10 shrink-0">~{ev.hoursAway}h</span>
                           <div className="flex gap-0.5 shrink-0">
                             {[1,2,3].map(n => (
-                              <div key={n} className={`w-1.5 h-3 rounded-sm ${n <= ev.impact ? 'bg-[var(--gold)]' : 'bg-[rgba(212,175,55,0.1)]'}`} />
+                              <div key={n} className="w-1.5 h-3 rounded-sm bg-red-500" />
                             ))}
                           </div>
-                          <span className="text-[9px] font-bold text-gray-400 w-8 shrink-0">{ev.currency}</span>
-                          <span className="text-[10px] text-white flex-1 truncate">{ev.event}</span>
+                          <span className="text-[9px] font-bold text-gray-400 w-8 shrink-0">{ev.country}</span>
+                          <span className="text-[10px] text-white flex-1 truncate">{ev.title}</span>
                           <div className="flex gap-2 text-[9px] font-mono shrink-0">
-                            <span className="text-[var(--gold)]">{ev.forecast}</span>
-                            <span className="text-gray-600">{ev.prev}</span>
+                            <span className="text-[var(--gold)]">{ev.forecast || '—'}</span>
+                            <span className="text-gray-600">{ev.previous || '—'}</span>
                           </div>
                         </div>
                       ))}
+                      {!confluenceCtx?.upcomingHigh.length && <p className="text-[10px] text-gray-700">Loading live HIGH-impact calendar…</p>}
                     </div>
                   </div>
 

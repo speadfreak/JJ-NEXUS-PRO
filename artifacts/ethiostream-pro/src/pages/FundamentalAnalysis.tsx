@@ -8,6 +8,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { savePageAnalysis } from '@/utils/confluenceStore';
+import { loadConfluenceContext, type ConfluenceContext } from '@/utils/confluenceContext';
 
 // ─── Real central bank data — May 2026 ────────────────────────────────────────
 interface CentralBankData {
@@ -226,6 +227,8 @@ export default function FundamentalAnalysis() {
   // Live central bank rates from backend (AI web_search powered)
   const [liveRates, setLiveRates] = useState<{ rates: Record<string, number>; fetchedAt: string; source: string; cached?: boolean } | null>(null);
   const [ratesLoading, setRatesLoading] = useState(false);
+  const [confluenceCtx, setConfluenceCtx] = useState<ConfluenceContext | null>(null);
+  useEffect(() => { loadConfluenceContext().then(setConfluenceCtx).catch(() => {}); }, []);
 
   useEffect(() => { fetchLiveRates(); }, []);
 
@@ -305,6 +308,8 @@ export default function FundamentalAnalysis() {
           : 'USD — FED Rate: 3.75% | Neutral | Cutting Cycle | CPI: 2.2% | GDP: 1.8%';
 
       const prompt = `You are Alchemist AI — ELITE FUNDAMENTAL ANALYSIS DIVISION of JJ NEXUS PRO. Today: ${today}.
+${confluenceCtx ? confluenceCtx.brief(pair) : 'Live confluence data unavailable — state that clearly and do not invent numbers.'}
+
 
 ⚠️ STRICT RULE: Provide ONLY fundamental/macro analysis. NEVER mention: RSI, MACD, moving averages, support/resistance levels, Fibonacci retracements, chart patterns, candlestick patterns, Bollinger Bands, stochastic, or ANY technical indicators. This is PURELY fundamental analysis.
 
@@ -453,6 +458,48 @@ Note: This analysis is based on real current data fetched via web search. All da
             </button>
           </div>
         </div>
+
+        {/* Live confluence scoreboard */}
+        {confluenceCtx && (
+          <div className="p-4 rounded-xl border border-[rgba(212,175,55,0.25)] bg-gradient-to-br from-[rgba(212,175,55,0.07)] to-transparent">
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+              <h2 className="font-black text-sm text-[var(--gold)] tracking-wide">⚡ LIVE FUNDAMENTAL CONFLUENCE SCOREBOARD</h2>
+              <span className="text-[10px] text-gray-500">{confluenceCtx.sources.join(' · ')}</span>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              {confluenceCtx.currencies.map(c => (
+                <div key={c.code} className="rounded-lg bg-black/40 border border-white/[0.06] p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-white text-sm">{c.code}</span>
+                    <span className={`font-mono font-black text-sm ${c.score >= 15 ? 'text-emerald-400' : c.score <= -15 ? 'text-red-400' : 'text-yellow-400'}`}>{c.score >= 0 ? '+' : ''}{c.score}</span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 rounded-full bg-[#161616] overflow-hidden relative">
+                    <div className="absolute inset-y-0 left-1/2 w-px bg-white/20" />
+                    <motion.div className="h-full rounded-full" style={{ background: c.score >= 0 ? 'linear-gradient(90deg,#14532d,#22c55e)' : 'linear-gradient(90deg,#f87171,#7f1d1d)', marginLeft: c.score >= 0 ? '50%' : `${50 + c.score / 2}%`, width: `${Math.abs(c.score) / 2}%` }}
+                      initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.7 }} />
+                  </div>
+                  <p className="mt-1 text-[9px] text-gray-500">rate {c.policyRate ?? 'n/a'}% · 1D {c.strength1D ?? 'n/a'}% · 1W {c.strength1W ?? 'n/a'}% · 1M {c.strength1M ?? 'n/a'}%</p>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2 text-[10px]">
+              <span className="px-2 py-1 rounded-full border border-[rgba(212,175,55,0.4)] text-[var(--gold)] font-black">
+                {pair}: {confluenceCtx.pairBias(pair).bias} · differential {confluenceCtx.pairBias(pair).score}
+              </span>
+              {confluenceCtx.upcomingHigh.slice(0, 3).map(e => (
+                <span key={e.title + e.date} className="px-2 py-1 rounded-full border border-red-500/40 text-red-300 font-bold">
+                  ⚠ {e.country} {e.title} ~{e.hoursAway}h
+                </span>
+              ))}
+              {confluenceCtx.recentSurprises.slice(0, 3).map(e => (
+                <span key={e.title + e.date} className="px-2 py-1 rounded-full border border-white/10 text-gray-400">
+                  {e.country} {e.title}: {e.actual} vs {e.forecast}
+                </span>
+              ))}
+            </div>
+            <p className="mt-2 text-[9px] text-gray-600">Score = policy-rate level vs peers + 1D/1W currency strength (28 crosses) + 72h calendar surprises. Same engine feeds Alchemist AI + Morning Briefing.</p>
+          </div>
+        )}
 
         {/* Pair overview strip */}
         {(baseBank || quoteBank) && (
