@@ -266,7 +266,7 @@ const ALL_TRADES = generateTradeLog();
 function convertJournalToBacktest(jTrades: any[]): any[] {
   const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return jTrades.map((t, i) => {
-    const d = new Date(t.createdAt || t.date || Date.now());
+    const d = new Date(t.closedAt || t.openedAt || t.createdAt || t.date || Date.now());
     const outcome = (t.result || '').toLowerCase() === 'win' ? 'WIN'
       : (t.result || '').toLowerCase() === 'loss' ? 'LOSS'
       : 'BE';
@@ -274,7 +274,7 @@ function convertJournalToBacktest(jTrades: any[]): any[] {
     const entry = Number(t.entryPrice) || 0;
     const sl    = Number(t.stopLoss) || 0;
     const tp    = Number(t.takeProfit) || 0;
-    const exit  = outcome === 'WIN' ? tp : outcome === 'LOSS' ? sl : entry;
+    const exit  = t.actualExit ? Number(t.actualExit) : outcome === 'WIN' ? tp : outcome === 'LOSS' ? sl : entry;
     const rrParts = (t.riskReward || '1:0').split(':');
     const rrNum   = parseFloat(rrParts[rrParts.length - 1] || '0') || 0;
     // RECALCULATE pips from price levels using TradingView-accurate method
@@ -296,7 +296,7 @@ function convertJournalToBacktest(jTrades: any[]): any[] {
       sl,
       tp,
       exit,
-      pips:       recalcedPips, // ← now uses recalculated pips
+      pips:       t.source === 'exness' && t.pips != null ? Number(t.pips) : recalcedPips, // Exness rows keep broker-accurate pips
       outcome,
       session:    t.session    || 'London Open',
       confluence: t.strategy   || '—',
@@ -305,7 +305,7 @@ function convertJournalToBacktest(jTrades: any[]): any[] {
       duration:   '—',
       rr:  outcome === 'WIN' ? rrNum : outcome === 'BE' ? 0 : -1,
       isReal: true,
-      source: 'LIVE JOURNAL',
+      source: t.source === 'exness' ? 'EXNESS' : 'LIVE JOURNAL',
       journalId: t.id,
       lotSize: t.lotSize ?? null,
       notes: t.notes ?? '',
@@ -1839,7 +1839,7 @@ export default function Backtest() {
   const [tradePage, setTradePage] = useState(0);
   const [aiAnalysis, setAiAnalysis] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
-  const [includeSimulated, setIncludeSimulated] = useState(false);
+  const [includeExness, setIncludeExness] = useState(true);
   const [exnessRefresh, setExnessRefresh] = useState(0);
   const PAGE_SIZE = 20;
   const { stats: journalStats, trades: journalTrades, loading: journalLoading, lastUpdated } = useJournalStats();
@@ -1893,7 +1893,11 @@ export default function Backtest() {
     if (excelInputRef.current) excelInputRef.current.value = '';
   }, [realTrades.length]);
 
-  const combinedTrades = useMemo(() => includeSimulated ? [...ALL_TRADES, ...realTrades, ...importedTrades] : [...realTrades, ...importedTrades], [realTrades, importedTrades, includeSimulated]);
+  const exnessTrades = useMemo(() => realTrades.filter((t: any) => t.source === 'EXNESS'), [realTrades]);
+  const manualTrades = useMemo(() => realTrades.filter((t: any) => t.source !== 'EXNESS'), [realTrades]);
+  // Headline metrics: real Exness broker trades (included by default) + manual journal + imports.
+  // The simulated 457-trade baseline is never merged into headline metrics.
+  const combinedTrades = useMemo(() => includeExness ? [...exnessTrades, ...manualTrades, ...importedTrades] : [...manualTrades, ...importedTrades], [exnessTrades, manualTrades, importedTrades, includeExness]);
 
   // ── REAL computed metrics from ALL trade data (no hardcoded values) ──────
   const metrics = useMemo(() => computeMetrics(combinedTrades as MetricTrade[]), [combinedTrades]);
@@ -2039,16 +2043,16 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
       <div className="max-w-[1700px] mx-auto p-4 flex flex-col gap-5">
         <ExnessSyncPanel onSynced={() => setExnessRefresh((n) => n + 1)} />
         <RealExnessMetrics refreshKey={exnessRefresh} />
-        <div className="flex items-center gap-3 flex-wrap rounded-xl px-3 py-2" style={{ border: '1px solid rgba(249,115,22,0.30)', background: 'rgba(249,115,22,0.06)' }}>
-          <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">Simulated baseline</span>
+        <div className="flex items-center gap-3 flex-wrap rounded-xl px-3 py-2" style={{ border: '1px solid rgba(34,197,94,0.35)', background: 'rgba(34,197,94,0.06)' }}>
+          <span className="text-[11px] font-black uppercase tracking-widest text-[#22c55e]">● Exness data</span>
           <span className="text-[11px] text-gray-400">
-            The 457-trade ALCHEMIST X baseline below is <b className="text-orange-300">simulated</b>, not verified live results.
-            Headline metrics use real journal/Exness trades only unless you opt in.
+            Headline metrics include your <b className="text-green-300">real Exness broker trades</b> ({exnessTrades.length} synced)
+            plus manual journal trades. The simulated baseline is excluded.
           </span>
-          <button onClick={() => setIncludeSimulated((v) => !v)}
+          <button onClick={() => setIncludeExness((v) => !v)}
             className="ml-auto px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider"
-            style={includeSimulated ? { background: '#f97316', color: '#000' } : { border: '1px solid rgba(249,115,22,0.5)', color: '#f97316' }}>
-            {includeSimulated ? 'Simulated: included' : 'Include simulated'}
+            style={includeExness ? { background: '#22c55e', color: '#000' } : { border: '1px solid rgba(34,197,94,0.5)', color: '#22c55e' }}>
+            {includeExness ? 'Exness: included' : 'Include Exness'}
           </button>
         </div>
 
@@ -2067,7 +2071,7 @@ Conclude with: "— Alchemist AI · Strategy Research Division · JJ NEXUS PRO"`
             {/* Badges row */}
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(34,197,94,0.15)] text-[#22c55e] border border-[rgba(34,197,94,0.3)] uppercase">
-                ⚠ Simulated Baseline — {nowMonthCount()} Months
+                ● Real Exness + Journal Data
               </span>
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black tracking-widest bg-[rgba(212,175,55,0.15)] text-[#D4AF37] border border-[rgba(212,175,55,0.3)] uppercase">
                 Jan 2025 → {nowLabel()}
