@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Music2, Play, Pause, SkipBack, SkipForward, Shuffle,
   Repeat, Volume2, VolumeX, X, ChevronUp, Youtube,
-  Search, Clock, Heart, Zap, Moon, Coffee, Flame, Wind, Star
+  Search, Clock, Heart, Zap, Moon, Coffee, Flame, Wind, Star, Download, Trash2, ListMusic, Plus
 } from 'lucide-react';
 import { PLAYLIST, type Track } from '@/data/playlist';
 
@@ -73,10 +73,20 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
   const [sleepTimer, setSleepTimer] = useState<number | null>(null); // minutes
   const [sleepTimeout, setSleepTimeoutRef] = useState<ReturnType<typeof setTimeout> | null>(null);
   const [showMoodPanel, setShowMoodPanel] = useState(false);
-  const [activeTab, setActiveTab] = useState<'playlist' | 'moods' | 'favorites'>('playlist');
+  const [activeTab, setActiveTab] = useState<'playlist' | 'moods' | 'favorites' | 'import'>('playlist');
+  const [importedPlaylists, setImportedPlaylists] = useState<Array<{ id: string; name: string; tracks: Track[]; importedAt: number }>>(() => {
+    try { return JSON.parse(localStorage.getItem('jj_imported_playlists') || '[]'); } catch { return []; }
+  });
+  const [importUrl, setImportUrl] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importMsg, setImportMsg] = useState('');
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('jj_music_recent') || '[]'); } catch { return []; }
+  });
+  const allTracks: Track[] = [...PLAYLIST, ...importedPlaylists.flatMap(pl => pl.tracks)];
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const track = PLAYLIST[currentIndex];
+  const track = allTracks[currentIndex] ?? allTracks[0];
   const isAmbient = !track?.youtubeId && !!track?.url;
   const isYouTube = !!track?.youtubeId;
 
@@ -85,7 +95,7 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
     const v = localStorage.getItem('musicVolume');
     if (v) setVolume(Number(v));
     const idx = localStorage.getItem('musicTrackIdx');
-    if (idx) { const n = Number(idx); if (n >= 0 && n < PLAYLIST.length) setCurrentIndex(n); }
+    if (idx) { const n = Number(idx); if (n >= 0) setCurrentIndex(n); }
     const sh = localStorage.getItem('musicShuffle');
     if (sh) setShuffle(sh === 'true');
     const rp = localStorage.getItem('musicRepeat');
@@ -130,7 +140,9 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
     if (audioRef.current) { audioRef.current.pause(); audioRef.current.currentTime = 0; }
     setIsPlaying(false); setProgress(0); setCurrentIndex(idx); setYtKey(k => k + 1);
     localStorage.setItem('musicTrackIdx', String(idx));
-    const t = PLAYLIST[idx];
+    const played = allTracks[idx];
+    if (played) setRecentIds(prev => { const next = [played.id, ...prev.filter(id => id !== played.id)].slice(0, 12); localStorage.setItem('jj_music_recent', JSON.stringify(next)); return next; });
+    const t = allTracks[idx];
     if (autoplay) {
       if (!t?.youtubeId && t?.url) {
         setTimeout(() => {
@@ -144,13 +156,13 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
   }, [volume]);
 
   const getNextIdx = useCallback((cur: number) => {
-    if (shuffle) { let n = cur; while (n === cur && PLAYLIST.length > 1) n = Math.floor(Math.random() * PLAYLIST.length); return n; }
-    return (cur + 1) % PLAYLIST.length;
+    if (shuffle) { let n = cur; while (n === cur && allTracks.length > 1) n = Math.floor(Math.random() * allTracks.length); return n; }
+    return (cur + 1) % allTracks.length;
   }, [shuffle]);
 
   const getPrevIdx = useCallback((cur: number) => {
-    if (shuffle) return Math.floor(Math.random() * PLAYLIST.length);
-    return (cur - 1 + PLAYLIST.length) % PLAYLIST.length;
+    if (shuffle) return Math.floor(Math.random() * allTracks.length);
+    return (cur - 1 + allTracks.length) % allTracks.length;
   }, [shuffle]);
 
   const handleTogglePlay = useCallback(() => {
@@ -167,6 +179,84 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
   const handleNext = useCallback(() => switchTrack(getNextIdx(currentIndex)), [switchTrack, getNextIdx, currentIndex]);
   const handlePrev = useCallback(() => switchTrack(getPrevIdx(currentIndex)), [switchTrack, getPrevIdx, currentIndex]);
   const handleEnded = useCallback(() => { if (repeat) audioRef.current?.play().catch(() => {}); else handleNext(); }, [repeat, handleNext]);
+  const importPlaylist = async () => {
+    if (!importUrl.trim() || importing) return;
+    setImporting(true); setImportMsg('');
+    try {
+      const res = await fetch(`/api/proxy/youtube-playlist?url=${encodeURIComponent(importUrl.trim())}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Import failed');
+      const playlist = {
+        id: data.playlistId || `single-${Date.now()}`,
+        name: data.name,
+        importedAt: Date.now(),
+        tracks: data.tracks.map((t: any) => ({
+          id: `yt-${t.youtubeId}`, title: t.title, artist: t.artist,
+          category: data.name, youtubeId: t.youtubeId,
+        })) as Track[],
+      };
+      setImportedPlaylists(prev => {
+        const next = [playlist, ...prev.filter(pl => pl.id !== playlist.id)];
+        localStorage.setItem('jj_imported_playlists', JSON.stringify(next));
+        return next;
+      });
+      setImportMsg(`Saved “${data.name}” — ${data.tracks.length} tracks. It will stay here forever.`);
+      setImportUrl('');
+    } catch (e: any) {
+      setImportMsg(`Import failed: ${e.message}. Make sure the playlist is public.`);
+    } finally { setImporting(false); }
+  };
+  const deletePlaylist = (id: string) => {
+    setImportedPlaylists(prev => {
+      const next = prev.filter(pl => pl.id !== id);
+      localStorage.setItem('jj_imported_playlists', JSON.stringify(next));
+      return next;
+    });
+  };
+  const playImported = (playlist: { tracks: Track[] }) => {
+    const first = playlist.tracks[0];
+    if (!first) return;
+    const idx = allTracks.findIndex(t => t.id === first.id);
+    if (idx >= 0) switchTrack(idx);
+  };
+  const exportLibrary = () => {
+    const blob = new Blob([JSON.stringify(importedPlaylists, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'jj-music-library.json'; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Arvis voice control + ducking while she speaks
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const action = (e as CustomEvent).detail?.action;
+      if (action === 'play' && !isPlaying) handleTogglePlay();
+      else if (action === 'pause' && isPlaying) handleTogglePlay();
+      else if (action === 'next') handleNext();
+      else if (action === 'prev') handlePrev();
+      else if (action === 'open') { setPanelOpen(true); setActiveTab('import'); }
+      else if (action === 'volume') setVolume(Number((e as CustomEvent).detail.value));
+      else if (action === 'duck' && audioRef.current) audioRef.current.volume = Math.min(volume, 0.08);
+      else if (action === 'unduck' && audioRef.current) audioRef.current.volume = volume;
+    };
+    window.addEventListener('jj-music', handler);
+    return () => window.removeEventListener('jj-music', handler);
+  }, [isPlaying, volume, handleTogglePlay, handleNext, handlePrev]);
+
+  // Keyboard accessibility: space/k play, arrows skip (when panel open, not typing)
+  useEffect(() => {
+    if (!panelOpen) return;
+    const handler = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (e.code === 'Space' || e.key === 'k') { e.preventDefault(); handleTogglePlay(); }
+      else if (e.key === 'ArrowRight') handleNext();
+      else if (e.key === 'ArrowLeft') handlePrev();
+      else if (e.key === 'Escape') setPanelOpen(false);
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [panelOpen, handleTogglePlay, handleNext, handlePrev]);
+
   const handleTimeUpdate = () => { if (!audioRef.current) return; setProgress(audioRef.current.currentTime); setDuration(audioRef.current.duration || 0); };
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => { const t = Number(e.target.value); setProgress(t); if (audioRef.current) audioRef.current.currentTime = t; };
   const fmt = (s: number) => !s || isNaN(s) ? '0:00' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -174,7 +264,7 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
   const categories = ['All', 'JJ Favorites', 'International', 'Ethiopian', 'Ambient', '❤️ Favorites'] as const;
 
   const getFilteredTracks = (): Track[] => {
-    let tracks = PLAYLIST;
+    let tracks = allTracks;
     if (activeMood) {
       const mood = MOODS.find(m => m.id === activeMood);
       if (mood) tracks = tracks.filter(t => mood.filter.includes(t.category));
@@ -228,7 +318,7 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
             initial={{ x: -380, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -380, opacity: 0 }}
             transition={{ type: 'spring', damping: 28, stiffness: 280 }}
             className="absolute top-0 bottom-0 bg-[#080808] border-r border-[rgba(212,175,55,0.2)] flex flex-col shadow-2xl"
-            style={{ left: sidebarWidth, width: 380, pointerEvents: 'auto' }}
+            style={{ left: typeof window !== 'undefined' && window.innerWidth < 640 ? 0 : sidebarWidth, width: 'min(420px, 100vw)', pointerEvents: 'auto' }}
             onClick={e => e.stopPropagation()}>
 
             {/* Panel header */}
@@ -236,7 +326,7 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
               <div className="flex items-center gap-2">
                 <Music2 className="w-4 h-4 text-[var(--gold)]" />
                 <span className="font-black text-sm text-white tracking-wider">JJ MUSIC STUDIO</span>
-                <span className="text-[10px] text-gray-600">{PLAYLIST.length} tracks</span>
+                <span className="text-[10px] text-gray-600">{allTracks.length} tracks</span>
               </div>
               <button onClick={() => setPanelOpen(false)} className="text-gray-500 hover:text-white p-1"><X className="w-4 h-4" /></button>
             </div>
@@ -333,6 +423,7 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
                 { key: 'playlist', label: '🎵 Playlist' },
                 { key: 'moods', label: '✨ Moods' },
                 { key: 'favorites', label: `❤️ Favs (${favorites.length})` },
+                { key: 'import', label: `⬇ Import (${importedPlaylists.length})` },
               ].map(t => (
                 <button key={t.key} onClick={() => setActiveTab(t.key as any)}
                   className={`flex-1 py-2 text-[10px] font-bold transition-colors border-b-2 ${activeTab === t.key ? 'border-[var(--gold)] text-[var(--gold)]' : 'border-transparent text-gray-600 hover:text-gray-400'}`}>
@@ -411,6 +502,68 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
             )}
 
             {/* MOODS TAB */}
+            {activeTab === 'import' && (
+              <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                <div className="rounded-xl border border-[rgba(212,175,55,0.25)] bg-[rgba(212,175,55,0.04)] p-3">
+                  <p className="text-xs font-black text-white flex items-center gap-1.5"><Youtube className="w-4 h-4 text-red-500" /> Import YouTube Playlist</p>
+                  <p className="text-[10px] text-gray-500 mt-1 leading-relaxed">Paste any public YouTube playlist or video link. Tracks are saved into your JJ Music Studio library permanently.</p>
+                  <div className="flex gap-1.5 mt-2">
+                    <input value={importUrl} onChange={e => setImportUrl(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') importPlaylist(); }}
+                      placeholder="https://youtube.com/playlist?list=…"
+                      aria-label="YouTube playlist URL"
+                      className="flex-1 min-w-0 bg-black/60 border border-gray-800 rounded-lg px-2.5 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-[var(--gold)]" />
+                    <button onClick={importPlaylist} disabled={importing || !importUrl.trim()}
+                      className="px-3 py-2 rounded-lg bg-[var(--gold)] text-black text-xs font-black disabled:opacity-50 flex items-center gap-1">
+                      {importing ? 'Importing…' : <><Plus className="w-3.5 h-3.5" /> Import</>}
+                    </button>
+                  </div>
+                  {importMsg && <p className="text-[10px] mt-2 text-emerald-300">{importMsg}</p>}
+                </div>
+                {recentIds.length > 0 && (
+                  <div>
+                    <p className="text-[10px] font-black text-gray-500 uppercase tracking-widest mb-1.5">Recently played</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentIds.map(id => {
+                        const t = allTracks.find(x => x.id === id);
+                        if (!t) return null;
+                        return <button key={id} onClick={() => switchTrack(allTracks.findIndex(x => x.id === id))}
+                          className="text-[10px] px-2 py-1 rounded-full border border-white/10 text-gray-300 hover:border-[var(--gold)] hover:text-white max-w-[160px] truncate">{t.title}</button>;
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <p className="text-[10px] font-black text-gray-500 uppercase tracking-widest flex items-center gap-1"><ListMusic className="w-3.5 h-3.5" /> Saved playlists</p>
+                  {importedPlaylists.length > 0 && (
+                    <button onClick={exportLibrary} className="text-[10px] text-[var(--gold)] flex items-center gap-1 hover:underline"><Download className="w-3 h-3" /> Export library</button>
+                  )}
+                </div>
+                {importedPlaylists.length === 0 && <p className="text-[11px] text-gray-600 text-center py-6">No imported playlists yet. Paste a link above, or tell Arvis: “open music”.</p>}
+                {importedPlaylists.map(pl => (
+                  <div key={pl.id} className="rounded-xl border border-white/[0.07] bg-black/40 p-3">
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-bold text-white truncate">{pl.name}</p>
+                        <p className="text-[10px] text-gray-600">{pl.tracks.length} tracks · saved {new Date(pl.importedAt).toLocaleDateString()}</p>
+                      </div>
+                      <button onClick={() => playImported(pl)} aria-label={`Play ${pl.name}`} className="w-8 h-8 rounded-full bg-[var(--gold)] text-black flex items-center justify-center hover:bg-yellow-300"><Play className="w-3.5 h-3.5 ml-0.5" /></button>
+                      <button onClick={() => deletePlaylist(pl.id)} aria-label={`Delete ${pl.name}`} className="p-1.5 text-gray-600 hover:text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </div>
+                    <div className="mt-2 space-y-0.5 max-h-36 overflow-y-auto custom-scrollbar">
+                      {pl.tracks.slice(0, 30).map(t => (
+                        <button key={t.id} onClick={() => switchTrack(allTracks.findIndex(x => x.id === t.id))}
+                          className="w-full text-left text-[11px] text-gray-400 hover:text-white px-2 py-1 rounded hover:bg-white/5 truncate">
+                          {t.title}
+                        </button>
+                      ))}
+                      {pl.tracks.length > 30 && <p className="text-[9px] text-gray-700 px-2">+{pl.tracks.length - 30} more in playlist tab</p>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {activeTab === 'moods' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 <p className="text-xs text-gray-500 mb-4">Choose a mood to filter tracks to match your trading state</p>

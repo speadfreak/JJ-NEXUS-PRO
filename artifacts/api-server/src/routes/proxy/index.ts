@@ -720,6 +720,53 @@ Rules:
 });
 
 
+
+// ── YouTube playlist import (no API key): parse public playlist page ───────
+router.get("/youtube-playlist", async (req, res) => {
+  const raw = String(req.query.id || req.query.url || "");
+  const listMatch = raw.match(/[?&]list=([A-Za-z0-9_-]+)/) || raw.match(/^([A-Za-z0-9_-]{10,})$/);
+  const videoMatch = raw.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})/);
+  if (!listMatch && !videoMatch) { res.status(400).json({ error: "Paste a YouTube playlist or video URL" }); return; }
+  const headers = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36", "Accept-Language": "en-US,en;q=0.9" };
+  try {
+    if (listMatch) {
+      const listId = listMatch[1];
+      const resp = await fetch(`https://www.youtube.com/playlist?list=${listId}`, { headers, signal: AbortSignal.timeout(15000) });
+      if (!resp.ok) { res.status(502).json({ error: `YouTube returned ${resp.status}` }); return; }
+      const html = await resp.text();
+      const titleMatch = html.match(/<title>([^<]+) - YouTube<\/title>/);
+      const tracks: Array<{ youtubeId: string; title: string; artist: string }> = [];
+      const seen = new Set<string>();
+      for (const block of html.split('"playlistVideoRenderer"').slice(1)) {
+        if (tracks.length >= 200) break;
+        const idMatch = block.match(/"videoId":"([A-Za-z0-9_-]{11})"/);
+        if (!idMatch || seen.has(idMatch[1])) continue;
+        const titleMatch2 = block.match(/"title":\{"runs":\[\{"text":"([^"]+)"/);
+        const artistMatch = block.match(/"shortBylineText":\{"runs":\[\{"text":"([^"]+)"/);
+        seen.add(idMatch[1]);
+        tracks.push({
+          youtubeId: idMatch[1],
+          title: (titleMatch2?.[1] || `Video ${idMatch[1]}`).replace(/\\u0026/g, "&"),
+          artist: artistMatch?.[1] || "YouTube",
+        });
+      }
+      if (!tracks.length) {
+        const ids = [...html.matchAll(/"videoId":"([A-Za-z0-9_-]{11})"/g)].map(x => x[1]);
+        for (const id of [...new Set(ids)].slice(0, 200)) tracks.push({ youtubeId: id, title: `Video ${id}`, artist: "YouTube" });
+      }
+      if (!tracks.length) { res.status(502).json({ error: "No videos found — playlist may be private" }); return; }
+      res.json({ playlistId: listId, name: titleMatch?.[1]?.trim() || "Imported Playlist", tracks });
+      return;
+    }
+    const videoId = videoMatch![1];
+    const resp = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`, { headers, signal: AbortSignal.timeout(10000) });
+    const meta = resp.ok ? await resp.json() as any : null;
+    res.json({ playlistId: null, name: meta?.title || "Single Video", tracks: [{ youtubeId: videoId, title: meta?.title || `Video ${videoId}`, artist: meta?.author_name || "YouTube" }] });
+  } catch (e: any) {
+    res.status(502).json({ error: e.message || "YouTube import failed" });
+  }
+});
+
 // ── Macro data: policy rates + last change + CPI + GDP + unemployment ──────
 // Sources: FRED (Federal Reserve Bank of St. Louis) CSV, official central
 // bank APIs (ECB/BoC/RBA/RBNZ overrides), World Bank. No AI-guessed numbers.

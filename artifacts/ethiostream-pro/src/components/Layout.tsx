@@ -15,6 +15,7 @@ import NotificationCenter, { NotificationToasts } from './notifications/Notifica
 import LiveNewsTicker from './notifications/LiveNewsTicker';
 import { AlertService } from '@/services/AlertService';
 import { MusicPlayer } from './layout/MusicPlayer';
+import { ArvisAssistant } from './layout/ArvisAssistant';
 
 interface NavItem {
   path?: string
@@ -351,6 +352,7 @@ export function Layout({ children, onFocusModeToggle, onHelpToggle }: LayoutProp
 
         {/* Music Player */}
         <MusicPlayer collapsed={collapsed} sidebarWidth={collapsed ? 64 : 230} />
+        <ArvisAssistant />
 
         {/* Collapse toggle */}
         <button
