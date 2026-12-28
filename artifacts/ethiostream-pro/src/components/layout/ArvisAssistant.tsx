@@ -1,30 +1,58 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'wouter';
-import { Mic, MicOff, Send, X, Volume2, VolumeX, Sparkles, Radio } from 'lucide-react';
+import { Mic, MicOff, Send, X, Volume2, VolumeX, Sparkles, Radio, Maximize2, Minimize2, Minus, Activity } from 'lucide-react';
 import { runArvisCommand, arvisBrief } from '@/utils/arvisBrain';
 
 interface Msg { role: 'user' | 'assistant'; content: string; at: number }
+type ArvisState = 'idle' | 'listening' | 'thinking' | 'speaking';
+type PanelSize = 'mini' | 'standard' | 'full';
 
-const CHIPS = [
-  "What's the plan today?",
-  'Morning brief',
-  'Open Alchemist',
-  'Open currency heatmap',
-  'Play music',
-  'List my tasks',
-  'How is gold looking?',
-];
+const CHIPS = ["What's the plan today?", 'Morning brief', 'Open Alchemist', 'Open currency heatmap', 'Play music', 'List my tasks', 'How is gold looking?'];
+
+// ── Architecture: decimal-safe sentence chunker + speech cleanup ────────────
+function speechCleanup(text: string): string {
+  return text
+    .replace(/[*#`_>]/g, '')
+    .replace(/\bXAUUSD\b/g, 'gold').replace(/\bEURUSD\b/g, 'euro dollar')
+    .replace(/\bGBPUSD\b/g, 'pound dollar').replace(/\bUSDJPY\b/g, 'dollar yen')
+    .replace(/\bMSNR\b/g, 'M S N R').replace(/\bATR\b/g, 'A T R')
+    .replace(/\+(\d)/g, 'plus $1').replace(/-(\d)/g, 'minus $1')
+    .replace(/\s+/g, ' ').trim().slice(0, 1800);
+}
+function chunkSentences(text: string): string[] {
+  const clean = speechCleanup(text);
+  // Split on sentence endings, never decimals like 1.0845
+  const parts = clean.split(/(?<=[.!?])\s+(?=[A-Z0-9"'])/).map(p => p.trim()).filter(Boolean);
+  const chunks: string[] = [];
+  for (const part of parts.length ? parts : [clean]) {
+    if (part.length <= 190) { chunks.push(part); continue; }
+    // Long first chunk may end at a comma to start speaking sooner
+    let rest = part;
+    while (rest.length > 190) {
+      const comma = rest.lastIndexOf(', ', 170);
+      const space = rest.lastIndexOf(' ', 190);
+      const cut = comma > 60 ? comma + 1 : space > 60 ? space : 190;
+      chunks.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) chunks.push(rest);
+  }
+  return chunks;
+}
 
 export function ArvisAssistant() {
   const [, navigate] = useLocation();
-  const [open, setOpen] = useState(false);
-  const [listening, setListening] = useState(false);
+  // Architecture UI: command centre overlay in the middle on load
+  const [open, setOpen] = useState(true);
+  const [size, setSize] = useState<PanelSize>('standard');
+  const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null);
+  const [state, setState] = useState<ArvisState>('idle');
   const [wakeOn, setWakeOn] = useState(() => localStorage.getItem('arvis_wake') === 'true');
   const [muted, setMuted] = useState(() => localStorage.getItem('arvis_muted') === 'true');
-  const [thinking, setThinking] = useState(false);
   const [input, setInput] = useState('');
   const [interim, setInterim] = useState('');
+  const [latency, setLatency] = useState<string>('');
   const [messages, setMessages] = useState<Msg[]>(() => {
     try { return JSON.parse(localStorage.getItem('arvis_history') || '[]'); } catch { return []; }
   });
@@ -33,65 +61,10 @@ export function ArvisAssistant() {
   const welcomedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef(messages);
-  const [orbPos, setOrbPos] = useState<{ x: number; y: number } | null>(() => {
-    try { return JSON.parse(localStorage.getItem('arvis_orb_pos') || 'null'); } catch { return null; }
-  });
-  const draggedRef = useRef(false);
   messagesRef.current = messages;
-
+  const turnRef = useRef(0); // turn_id: anything from an old turn is dropped
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const speakQueueRef = useRef<string[]>([]);
-  const stopSpeaking = useCallback(() => {
-    speakQueueRef.current = [];
-    if (audioRef.current) { audioRef.current.pause(); audioRef.current.src = ''; }
-    window.speechSynthesis?.cancel();
-    window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
-  }, []);
-  const speak = useCallback((text: string) => {
-    if (muted) return;
-    stopSpeaking();
-    const clean = text.replace(/[*#`_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 1600);
-    const sentences = clean.match(/[^.!?]+[.!?]+["']?|[^.!?]+$/g)?.map(c => c.trim()).filter(Boolean) ?? [clean];
-    const chunks: string[] = [];
-    for (const sentence of sentences) {
-      if (sentence.length <= 190) chunks.push(sentence);
-      else {
-        let rest = sentence;
-        while (rest.length > 190) {
-          const cut = rest.lastIndexOf(' ', 190);
-          chunks.push(rest.slice(0, cut > 60 ? cut : 190));
-          rest = rest.slice(cut > 60 ? cut + 1 : 190);
-        }
-        if (rest) chunks.push(rest);
-      }
-    }
-    speakQueueRef.current = chunks;
-    window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'duck' } }));
-    const playNext = () => {
-      const next = speakQueueRef.current.shift();
-      if (!next) {
-        window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
-        return;
-      }
-      // Prefetch the following chunk while this one plays = zero gap
-      const upcoming = speakQueueRef.current[0];
-      if (upcoming) { const pre = new Audio(`/api/proxy/tts?text=${encodeURIComponent(upcoming)}`); pre.preload = 'auto'; }
-      const audio = new Audio(`/api/proxy/tts?text=${encodeURIComponent(next)}`);
-      audioRef.current = audio;
-      audio.onended = playNext;
-      audio.onerror = () => {
-        // Fallback to browser voice only if neural voice unreachable
-        if ('speechSynthesis' in window) {
-          const utter = new SpeechSynthesisUtterance(next);
-          utter.rate = 1.0;
-          utter.onend = playNext;
-          window.speechSynthesis.speak(utter);
-        } else playNext();
-      };
-      audio.play().catch(() => playNext());
-    };
-    playNext();
-  }, [muted, stopSpeaking]);
+  const queueRef = useRef<Array<{ seq: number; text: string }>>([]);
 
   const push = useCallback((role: Msg['role'], content: string) => {
     setMessages(prev => {
@@ -101,48 +74,103 @@ export function ArvisAssistant() {
     });
   }, []);
 
+  // ── Interrupt: flush player first, bump turn, never speak old turn again ──
+  const stopSpeaking = useCallback(() => {
+    turnRef.current += 1;
+    queueRef.current = [];
+    if (audioRef.current) { audioRef.current.pause(); audioRef.current.src = ''; }
+    window.speechSynthesis?.cancel();
+    window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
+    setState(s => (s === 'speaking' ? 'idle' : s));
+  }, []);
+
+  const speak = useCallback((text: string) => {
+    if (muted) return;
+    const turn = ++turnRef.current;
+    const chunks = chunkSentences(text);
+    queueRef.current = chunks.map((chunk, seq) => ({ seq, text: chunk }));
+    setState('speaking');
+    window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'duck' } }));
+    const startedAt = performance.now();
+    let firstAudioAt = 0;
+    const playNext = () => {
+      if (turn !== turnRef.current) return; // interrupted turn never speaks again
+      const next = queueRef.current.shift();
+      if (!next) {
+        window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
+        setState('idle');
+        if (firstAudioAt) setLatency(`first audio ${Math.round(firstAudioAt - startedAt)}ms`);
+        return;
+      }
+      // Prefetch N+1 and N+2 while N plays; play strictly by seq
+      for (const upcoming of queueRef.current.slice(0, 2)) {
+        const pre = new Audio(`/api/proxy/tts?text=${encodeURIComponent(upcoming.text)}`);
+        pre.preload = 'auto';
+      }
+      const audio = new Audio(`/api/proxy/tts?text=${encodeURIComponent(next.text)}`);
+      audioRef.current = audio;
+      audio.onplaying = () => { if (!firstAudioAt) firstAudioAt = performance.now(); };
+      audio.onended = playNext;
+      audio.onerror = () => {
+        if (turn !== turnRef.current) return;
+        if ('speechSynthesis' in window) {
+          const utter = new SpeechSynthesisUtterance(next.text);
+          utter.onend = playNext;
+          window.speechSynthesis.speak(utter);
+        } else playNext();
+      };
+      audio.play().catch(() => { if (turn === turnRef.current) playNext(); });
+    };
+    playNext();
+  }, [muted]);
+
   const handleCommand = useCallback(async (raw: string) => {
     const text = raw.trim();
-    if (!text || thinking) return;
+    if (!text) return;
+    stopSpeaking();
+    const turn = turnRef.current;
     setOpen(true);
     push('user', text);
-    setThinking(true);
+    setState('thinking');
+    const t0 = performance.now();
     try {
       const result = await runArvisCommand(text, messagesRef.current.map(m => ({ role: m.role, content: m.content })), navigate);
+      if (turn !== turnRef.current) return;
+      setLatency(`answer ${Math.round(performance.now() - t0)}ms`);
       push('assistant', result.text);
       speak(result.text);
     } catch {
-      const fallback = 'I stumbled on that one, Joseph. I have reset myself — say it once more and I will get it right.';
+      if (turn !== turnRef.current) return;
+      const fallback = 'I stumbled on that one, Joseph. I have reset myself. Say it once more and I will get it right.';
       push('assistant', fallback);
       speak(fallback);
-    } finally { setThinking(false); }
-  }, [navigate, push, speak, thinking]);
+    }
+  }, [navigate, push, speak, stopSpeaking]);
 
-  // Welcome on load (first interaction unlocks voice if autoplay is blocked)
+  // Welcome: centre command centre speaks on load
   useEffect(() => {
     const welcome = async () => {
-      if (welcomedRef.current || localStorage.getItem('arvis_welcome_off') === 'true') return;
+      if (welcomedRef.current) return;
       welcomedRef.current = true;
       try {
         const brief = await arvisBrief('brief');
-        const text = `Welcome back to JJ Nexus Pro, Joseph. Arvis online. ${brief}`;
+        const text = `Welcome back to JJ Nexus Pro, Joseph. Arvis command centre online. ${brief}`;
         push('assistant', text);
         speak(text);
-      } catch { /* silent */ }
+      } catch { setState('idle'); }
     };
-    const t = setTimeout(welcome, 2500);
-    const unlock = () => { if (!welcomedRef.current) welcome(); };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    return () => { clearTimeout(t); window.removeEventListener('pointerdown', unlock); };
+    const t = setTimeout(welcome, 1200);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' }); }, [messages, open, thinking]);
-  useEffect(() => { localStorage.setItem('arvis_muted', String(muted)); if (muted) window.speechSynthesis?.cancel(); }, [muted]);
+  useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' }); }, [messages, open, state]);
+  useEffect(() => { localStorage.setItem('arvis_muted', String(muted)); if (muted) stopSpeaking(); }, [muted, stopSpeaking]);
 
   const startListening = useCallback(() => {
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) { push('assistant', 'Voice recognition is not supported in this browser, Joseph. Type to me instead — I obey typed commands exactly the same.'); setOpen(true); return; }
+    if (!SR) { push('assistant', 'Voice recognition is not supported in this browser, Joseph. Type to me instead. I obey typed commands exactly the same.'); setOpen(true); return; }
+    stopSpeaking(); // interrupt under 100ms: flush before anything else
     try { recognitionRef.current?.stop(); } catch {}
     const rec = new SR();
     rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = false;
@@ -155,14 +183,14 @@ export function ArvisAssistant() {
       setInterim(interimText);
       if (finalText.trim()) { setInterim(''); handleCommand(finalText); }
     };
-    rec.onend = () => { setListening(false); setInterim(''); };
-    rec.onerror = () => { setListening(false); setInterim(''); };
+    rec.onend = () => { setState(s => (s === 'listening' ? 'idle' : s)); setInterim(''); };
+    rec.onerror = () => { setState('idle'); setInterim(''); };
     recognitionRef.current = rec;
-    setListening(true);
+    setState('listening');
     rec.start();
-  }, [handleCommand, push]);
+  }, [handleCommand, push, stopSpeaking]);
 
-  // Wake word: "Hey Arvis ..." continuous listener
+  // Wake word
   useEffect(() => {
     localStorage.setItem('arvis_wake', String(wakeOn));
     if (!wakeOn) { try { wakeRef.current?.stop(); } catch {} return; }
@@ -189,121 +217,128 @@ export function ArvisAssistant() {
     return () => { stopped = true; try { rec.stop(); } catch {} };
   }, [wakeOn, handleCommand, speak, startListening]);
 
+  const dims = size === 'full'
+    ? { width: 'min(1100px, calc(100vw - 24px))', height: 'min(820px, calc(100vh - 24px))' }
+    : size === 'mini'
+      ? { width: 'min(360px, calc(100vw - 24px))', height: 'min(440px, 70vh)' }
+      : { width: 'min(720px, calc(100vw - 24px))', height: 'min(640px, calc(100vh - 32px))' };
+  const stateLabel = state === 'listening' ? 'Listening…' : state === 'thinking' ? 'Thinking…' : state === 'speaking' ? 'Speaking — tap mic to interrupt' : wakeOn ? 'Wake word on — say “Hey Arvis”' : 'Command centre online';
+  const stateColor = state === 'listening' ? '#22c55e' : state === 'thinking' ? '#f59e0b' : state === 'speaking' ? '#D4AF37' : '#666';
+
   return (
     <>
-      {/* Floating orb */}
-      <button
-        onPointerDown={e => {
-          const startX = e.clientX; const startY = e.clientY;
-          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          const offsetX = startX - rect.left; const offsetY = startY - rect.top;
-          draggedRef.current = false;
-          const move = (ev: PointerEvent) => {
-            if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 6) draggedRef.current = true;
-            if (!draggedRef.current) return;
-            const x = Math.min(Math.max(ev.clientX - offsetX, 4), window.innerWidth - 60);
-            const y = Math.min(Math.max(ev.clientY - offsetY, 4), window.innerHeight - 60);
-            setOrbPos({ x, y });
-          };
-          const up = (ev: PointerEvent) => {
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
-            if (draggedRef.current) {
-              const x = Math.min(Math.max(ev.clientX - offsetX, 4), window.innerWidth - 60);
-              const y = Math.min(Math.max(ev.clientY - offsetY, 4), window.innerHeight - 60);
-              setOrbPos({ x, y });
-              localStorage.setItem('arvis_orb_pos', JSON.stringify({ x, y }));
-              window.setTimeout(() => { draggedRef.current = false; }, 150);
-            }
-          };
-          window.addEventListener('pointermove', move);
-          window.addEventListener('pointerup', up);
-        }}
-        onClick={() => { if (!draggedRef.current) setOpen(v => !v); }}
-        aria-label="Open Arvis voice assistant (drag me anywhere)"
-        title="Arvis — drag me anywhere, tap to open"
-        className="fixed w-14 h-14 rounded-full flex items-center justify-center shadow-2xl cursor-grab active:cursor-grabbing touch-none select-none"
-        style={{
-          zIndex: 2147483000,
-          ...(orbPos ? { left: orbPos.x, top: orbPos.y } : { right: 20, bottom: 20 }),
-          background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 45%, #7a5c00)',
-          border: '2px solid rgba(255,215,0,0.8)',
-          boxShadow: listening ? '0 0 36px rgba(34,197,94,0.9)' : '0 0 28px rgba(212,175,55,0.65)',
-        }}
-      >
-        {listening ? <Radio className="w-6 h-6 text-black pointer-events-none" /> : <Sparkles className="w-6 h-6 text-black pointer-events-none" />}
-        <span className="absolute -bottom-1 -right-1 text-[8px] font-black bg-black text-[var(--gold)] px-1.5 py-0.5 rounded-full border border-[rgba(212,175,55,0.5)] pointer-events-none">ARVIS</span>
-      </button>
+      {/* Shrunk orb */}
+      {!open && (
+        <button onClick={() => setOpen(true)} aria-label="Open Arvis command centre" title="Arvis — tap to open"
+          className="fixed bottom-5 right-5 w-14 h-14 rounded-full flex items-center justify-center shadow-2xl"
+          style={{ zIndex: 2147483000, background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 45%, #7a5c00)', border: '2px solid rgba(255,215,0,0.8)', boxShadow: '0 0 28px rgba(212,175,55,0.65)' }}>
+          <Sparkles className="w-6 h-6 text-black" />
+          <span className="absolute -bottom-1 -right-1 text-[8px] font-black bg-black text-[var(--gold)] px-1.5 py-0.5 rounded-full border border-[rgba(212,175,55,0.5)]">ARVIS</span>
+        </button>
+      )}
 
       <AnimatePresence>
         {open && (
           <motion.div
-            initial={{ opacity: 0, y: 24, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 24, scale: 0.97 }}
-            className="fixed rounded-2xl overflow-hidden flex flex-col"
+            initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ type: 'spring', damping: 26, stiffness: 260 }}
+            className="fixed rounded-3xl overflow-hidden flex flex-col"
             style={{
               zIndex: 2147482999,
-              width: 'min(430px, calc(100vw - 24px))',
-              height: 'min(620px, 78vh)',
-              left: orbPos ? Math.min(Math.max(orbPos.x - 370, 8), Math.max(window.innerWidth - 442, 8)) : undefined,
-              top: orbPos ? Math.min(Math.max(orbPos.y - 640, 8), Math.max(window.innerHeight - 640, 8)) : undefined,
-              right: orbPos ? undefined : 12,
-              bottom: orbPos ? undefined : 96, background: 'linear-gradient(170deg, rgba(12,10,2,0.98), rgba(4,4,8,0.98))', border: '1px solid rgba(212,175,55,0.45)', boxShadow: '0 24px 60px rgba(0,0,0,0.7), 0 0 32px rgba(212,175,55,0.15)' }}
-            role="dialog" aria-label="Arvis assistant"
+              ...dims,
+              left: panelPos ? panelPos.x : '50%',
+              top: panelPos ? panelPos.y : '50%',
+              transform: panelPos ? undefined : 'translate(-50%, -50%)',
+              background: 'linear-gradient(165deg, rgba(18,14,2,0.98), rgba(4,4,10,0.98))',
+              border: '1px solid rgba(212,175,55,0.55)',
+              boxShadow: '0 32px 90px rgba(0,0,0,0.8), 0 0 48px rgba(212,175,55,0.22)',
+            }}
+            role="dialog" aria-label="Arvis command centre"
           >
-            <div className="flex items-center gap-2 px-4 py-3 border-b border-[rgba(212,175,55,0.2)] shrink-0">
-              <div className="w-9 h-9 rounded-full flex items-center justify-center" style={{ background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 55%, #7a5c00)' }}>
-                <Sparkles className="w-4 h-4 text-black" />
-              </div>
+            {/* Header: drag to move anywhere */}
+            <div
+              className="flex items-center gap-3 px-4 py-3 border-b border-[rgba(212,175,55,0.25)] shrink-0 cursor-grab active:cursor-grabbing select-none touch-none"
+              onPointerDown={e => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                const panel = (e.currentTarget as HTMLElement).parentElement!.getBoundingClientRect();
+                const offsetX = e.clientX - panel.left; const offsetY = e.clientY - panel.top;
+                const move = (ev: PointerEvent) => setPanelPos({
+                  x: Math.min(Math.max(ev.clientX - offsetX, 4), window.innerWidth - 120),
+                  y: Math.min(Math.max(ev.clientY - offsetY, 4), window.innerHeight - 80),
+                });
+                const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+                window.addEventListener('pointermove', move);
+                window.addEventListener('pointerup', up);
+              }}
+            >
+              <motion.div
+                animate={{ scale: state === 'speaking' ? [1, 1.14, 1] : state === 'listening' ? [1, 1.1, 1] : 1 }}
+                transition={{ duration: 0.8, repeat: state === 'idle' ? 0 : Infinity }}
+                className="w-11 h-11 rounded-full flex items-center justify-center shrink-0"
+                style={{ background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 55%, #7a5c00)', boxShadow: `0 0 24px ${stateColor}88` }}
+              >
+                {state === 'listening' ? <Radio className="w-5 h-5 text-black" /> : <Sparkles className="w-5 h-5 text-black" />}
+              </motion.div>
               <div className="flex-1 min-w-0">
-                <p className="font-black text-white text-sm tracking-widest">ARVIS</p>
-                <p className="text-[10px] text-gray-500">{listening ? 'Listening…' : thinking ? 'Thinking…' : wakeOn ? 'Wake word on — say “Hey Arvis”' : 'Voice command centre online'}</p>
+                <p className="font-black text-white tracking-[0.25em] text-sm">ARVIS <span className="text-[var(--gold)]">COMMAND CENTRE</span></p>
+                <p className="text-[11px] flex items-center gap-1.5" style={{ color: stateColor }}>
+                  <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: stateColor }} />
+                  {stateLabel}{latency ? ` · ${latency}` : ''}
+                </p>
               </div>
               <button onClick={() => setWakeOn(v => !v)} aria-label="Toggle wake word"
                 className={`px-2 py-1 rounded-lg text-[9px] font-black border ${wakeOn ? 'text-emerald-300 border-emerald-500/50 bg-emerald-500/10' : 'text-gray-500 border-white/10'}`}>
                 {wakeOn ? 'WAKE ON' : 'WAKE OFF'}
               </button>
-              <button onClick={() => setMuted(v => !v)} aria-label={muted ? 'Unmute Arvis voice' : 'Mute Arvis voice'} className="p-1.5 text-gray-400 hover:text-white">
+              <button onClick={() => setMuted(v => !v)} aria-label={muted ? 'Unmute Arvis' : 'Mute Arvis'} className="p-1.5 text-gray-400 hover:text-white">
                 {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
               </button>
-              <button onClick={() => setOpen(false)} aria-label="Close Arvis" className="p-1.5 text-gray-400 hover:text-white"><X className="w-4 h-4" /></button>
+              <button onClick={() => setSize(size === 'mini' ? 'standard' : 'mini')} aria-label="Shrink or restore Arvis" title="Shrink / restore" className="p-1.5 text-gray-400 hover:text-white">
+                <Minus className="w-4 h-4" />
+              </button>
+              <button onClick={() => setSize(size === 'full' ? 'standard' : 'full')} aria-label="Expand Arvis" title="Expand / restore" className="p-1.5 text-gray-400 hover:text-white">
+                {size === 'full' ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+              <button onClick={() => { stopSpeaking(); setOpen(false); }} aria-label="Close Arvis to orb" title="Shrink to orb" className="p-1.5 text-gray-400 hover:text-white"><X className="w-4 h-4" /></button>
             </div>
 
-            <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar">
+            {/* Conversation */}
+            <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-2.5 custom-scrollbar">
               {messages.length === 0 && (
-                <p className="text-xs text-gray-500 leading-relaxed">Hey Joseph, I am Arvis. Tap the mic and talk to me, or type a command. I open pages, control music, manage tasks, brief the market and answer anything.</p>
+                <p className="text-sm text-gray-500 leading-relaxed">Hey Joseph, Arvis command centre online. Tap the mic and talk, or type a command.</p>
               )}
               {messages.map((m, i) => (
-                <div key={i} className={`max-w-[88%] rounded-2xl px-3 py-2 text-[13px] leading-relaxed ${m.role === 'user' ? 'ml-auto bg-[rgba(212,175,55,0.18)] text-white border border-[rgba(212,175,55,0.35)]' : 'bg-white/[0.05] text-gray-200 border border-white/[0.07]'}`}>
+                <div key={i} className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${m.role === 'user' ? 'ml-auto bg-[rgba(212,175,55,0.18)] text-white border border-[rgba(212,175,55,0.35)]' : 'bg-white/[0.05] text-gray-100 border border-white/[0.07]'}`}>
+                  {m.role === 'assistant' && <span className="block text-[9px] font-black tracking-widest text-[var(--gold)] mb-1">ARVIS</span>}
                   {m.content}
                 </div>
               ))}
-              {thinking && <div className="text-xs text-[var(--gold)] animate-pulse">Arvis is thinking…</div>}
-              {interim && <div className="text-xs text-emerald-300 italic">“{interim}”</div>}
+              {state === 'thinking' && <div className="text-xs text-amber-300 animate-pulse flex items-center gap-1.5"><Activity className="w-3.5 h-3.5" /> Arvis is thinking…</div>}
+              {interim && <div className="text-sm text-emerald-300 italic">“{interim}”</div>}
             </div>
 
-            <div className="px-3 pb-2 flex gap-1.5 flex-wrap shrink-0">
+            <div className="px-4 pb-2 flex gap-1.5 flex-wrap shrink-0">
               {CHIPS.map(chip => (
                 <button key={chip} onClick={() => handleCommand(chip)}
-                  className="text-[10px] px-2 py-1 rounded-full border border-[rgba(212,175,55,0.3)] text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
+                  className="text-[11px] px-2.5 py-1.5 rounded-full border border-[rgba(212,175,55,0.3)] text-[var(--gold)] hover:bg-[rgba(212,175,55,0.12)]">
                   {chip}
                 </button>
               ))}
             </div>
 
-            <form
-              onSubmit={e => { e.preventDefault(); handleCommand(input); setInput(''); }}
-              className="flex items-center gap-2 p-3 border-t border-[rgba(212,175,55,0.2)] shrink-0"
-            >
-              <button type="button" onClick={listening ? () => recognitionRef.current?.stop() : () => { stopSpeaking(); startListening(); }}
-                aria-label={listening ? 'Stop listening' : 'Talk to Arvis'}
-                className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-all ${listening ? 'bg-emerald-500 text-black shadow-[0_0_18px_rgba(34,197,94,0.7)]' : 'bg-[var(--gold)] text-black hover:bg-yellow-300'}`}>
-                {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            <form onSubmit={e => { e.preventDefault(); handleCommand(input); setInput(''); }}
+              className="flex items-center gap-2 p-4 border-t border-[rgba(212,175,55,0.25)] shrink-0">
+              <button type="button"
+                onClick={state === 'listening' ? () => recognitionRef.current?.stop() : startListening}
+                aria-label={state === 'listening' ? 'Stop listening' : 'Talk to Arvis'}
+                className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 transition-all ${state === 'listening' ? 'bg-emerald-500 text-black shadow-[0_0_22px_rgba(34,197,94,0.8)]' : 'bg-[var(--gold)] text-black hover:bg-yellow-300 shadow-[0_0_18px_rgba(212,175,55,0.5)]'}`}>
+                {state === 'listening' ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
               </button>
               <input value={input} onChange={e => setInput(e.target.value)}
                 placeholder="Talk or type… “Hey Arvis, what's the plan?”"
                 aria-label="Message Arvis"
-                className="flex-1 min-w-0 bg-black/60 border border-gray-800 rounded-xl px-3 py-2.5 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-[var(--gold)]" />
-              <button type="submit" aria-label="Send to Arvis" className="w-11 h-11 rounded-full border border-[rgba(212,175,55,0.4)] text-[var(--gold)] flex items-center justify-center shrink-0 hover:bg-[rgba(212,175,55,0.12)]">
+                className="flex-1 min-w-0 bg-black/60 border border-gray-800 rounded-xl px-3.5 py-3 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-[var(--gold)]" />
+              <button type="submit" aria-label="Send to Arvis" className="w-12 h-12 rounded-full border border-[rgba(212,175,55,0.4)] text-[var(--gold)] flex items-center justify-center shrink-0 hover:bg-[rgba(212,175,55,0.12)]">
                 <Send className="w-4 h-4" />
               </button>
             </form>
