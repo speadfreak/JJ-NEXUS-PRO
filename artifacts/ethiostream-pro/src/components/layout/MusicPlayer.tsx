@@ -328,7 +328,12 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
                 <span className="font-black text-sm text-white tracking-wider">JJ MUSIC STUDIO</span>
                 <span className="text-[10px] text-gray-600">{allTracks.length} tracks</span>
               </div>
-              <button onClick={() => setPanelOpen(false)} className="text-gray-500 hover:text-white p-1"><X className="w-4 h-4" /></button>
+              <span className="flex items-center gap-1.5">
+                <button onClick={() => setActiveTab('import')} className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[10px] font-black flex items-center gap-1 hover:bg-red-500">
+                  <Youtube className="w-3.5 h-3.5" /> Import YT Playlist
+                </button>
+                <button onClick={() => setPanelOpen(false)} className="text-gray-500 hover:text-white p-1"><X className="w-4 h-4" /></button>
+              </span>
             </div>
 
             {/* Sleep timer banner */}
@@ -418,7 +423,7 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
             )}
 
             {/* Tabs */}
-            <div className="flex gap-0 border-b border-[rgba(212,175,55,0.1)] shrink-0">
+            <div className="flex gap-0 border-b border-[rgba(212,175,55,0.1)] shrink-0 overflow-x-auto scrollbar-hide">
               {[
                 { key: 'playlist', label: '🎵 Playlist' },
                 { key: 'moods', label: '✨ Moods' },
@@ -426,7 +431,7 @@ export function MusicPlayer({ collapsed, sidebarWidth }: { collapsed: boolean; s
                 { key: 'import', label: `⬇ Import (${importedPlaylists.length})` },
               ].map(t => (
                 <button key={t.key} onClick={() => setActiveTab(t.key as any)}
-                  className={`flex-1 py-2 text-[10px] font-bold transition-colors border-b-2 ${activeTab === t.key ? 'border-[var(--gold)] text-[var(--gold)]' : 'border-transparent text-gray-600 hover:text-gray-400'}`}>
+                  className={`flex-1 min-w-[84px] whitespace-nowrap py-2 px-1 text-[10px] font-bold transition-colors border-b-2 ${activeTab === t.key ? 'border-[var(--gold)] text-[var(--gold)] bg-[rgba(212,175,55,0.06)]' : 'border-transparent text-gray-500 hover:text-gray-300'}`}>
                   {t.label}
                 </button>
               ))}
