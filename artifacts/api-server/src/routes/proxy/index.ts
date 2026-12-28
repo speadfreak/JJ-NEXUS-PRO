@@ -726,8 +726,11 @@ Rules:
 const ttsCache = new Map<string, { buf: Buffer; at: number }>();
 router.get("/tts", async (req, res) => {
   const text = String(req.query.text || "").slice(0, 220).trim();
+  const voiceMap: Record<string, string> = { aria: "en", sonia: "en-GB", aussie: "en-AU", priya: "en-IN" };
+  const tl = voiceMap[String(req.query.voice || "sonia")] || "en-GB";
+  const cacheKey = `${tl}:${text}`;
   if (!text) { res.status(400).json({ error: "text required" }); return; }
-  const cached = ttsCache.get(text);
+  const cached = ttsCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 24 * 3600 * 1000) {
     res.setHeader("Content-Type", "audio/mpeg");
     res.setHeader("Cache-Control", "public, max-age=86400");
@@ -736,13 +739,13 @@ router.get("/tts", async (req, res) => {
   }
   try {
     const resp = await fetch(
-      `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q=${encodeURIComponent(text)}`,
+      `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${encodeURIComponent(text)}`,
       { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36" }, signal: AbortSignal.timeout(10000) },
     );
     if (!resp.ok) { res.status(502).json({ error: `TTS upstream ${resp.status}` }); return; }
     const buf = Buffer.from(await resp.arrayBuffer());
     if (ttsCache.size > 300) ttsCache.clear();
-    ttsCache.set(text, { buf, at: Date.now() });
+    ttsCache.set(cacheKey, { buf, at: Date.now() });
     res.setHeader("Content-Type", "audio/mpeg");
     res.setHeader("Cache-Control", "public, max-age=86400");
     res.send(buf);

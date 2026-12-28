@@ -54,6 +54,9 @@ export function ArvisAssistant() {
   const [input, setInput] = useState('');
   const [interim, setInterim] = useState('');
   const [latency, setLatency] = useState<string>('');
+  const [voice, setVoice] = useState(() => localStorage.getItem('arvis_voice') || 'sonia');
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
   const [messages, setMessages] = useState<Msg[]>(() => {
     try { return JSON.parse(localStorage.getItem('arvis_history') || '[]'); } catch { return []; }
   });
@@ -112,10 +115,10 @@ export function ArvisAssistant() {
       }
       // Prefetch N+1 and N+2 while N plays; play strictly by seq
       for (const upcoming of queueRef.current.slice(0, 2)) {
-        const pre = new Audio(`/api/proxy/tts?text=${encodeURIComponent(upcoming.text)}`);
+        const pre = new Audio(`/api/proxy/tts?voice=${voiceRef.current}&text=${encodeURIComponent(upcoming.text)}`);
         pre.preload = 'auto';
       }
-      const audio = new Audio(`/api/proxy/tts?text=${encodeURIComponent(next.text)}`);
+      const audio = new Audio(`/api/proxy/tts?voice=${voiceRef.current}&text=${encodeURIComponent(next.text)}`);
       audioRef.current = audio;
       audio.onplaying = () => { if (!firstAudioAt) firstAudioAt = performance.now(); };
       audio.onended = playNext;
@@ -221,6 +224,7 @@ export function ArvisAssistant() {
           const command = (wake[1] || '').trim();
           if (command.length > 2) { expectCommandUntilRef.current = 0; handleCommand(command); }
           else {
+            setOpen(true);
             expectCommandUntilRef.current = Date.now() + 10000;
             const greetings = [
               'Yo Joseph, Arvis awake. What are we doing?',
@@ -292,7 +296,7 @@ export function ArvisAssistant() {
             style={{
               ...dims,
               ...(panelPos ? { position: 'fixed' as const, left: panelPos.x, top: panelPos.y } : {}),
-              background: 'linear-gradient(165deg, rgba(18,14,2,0.98), rgba(4,4,10,0.98))',
+              background: 'linear-gradient(165deg, rgba(24,18,4,0.72), rgba(4,6,14,0.78))', backdropFilter: 'blur(22px) saturate(1.4)', WebkitBackdropFilter: 'blur(22px) saturate(1.4)',
               border: '1px solid rgba(212,175,55,0.55)',
               boxShadow: '0 32px 90px rgba(0,0,0,0.8), 0 0 48px rgba(212,175,55,0.22)',
             }}
@@ -329,6 +333,14 @@ export function ArvisAssistant() {
                   {stateLabel}{latency ? ` · ${latency}` : ''}
                 </p>
               </div>
+              <select value={voice} aria-label="Arvis voice accent"
+                onChange={e => { setVoice(e.target.value); localStorage.setItem('arvis_voice', e.target.value); }}
+                className="bg-black/70 border border-[rgba(212,175,55,0.35)] text-[var(--gold)] text-[10px] font-bold rounded-lg px-1.5 py-1 focus:outline-none">
+                <option value="sonia">🇬🇧 Sonia</option>
+                <option value="aria">🇺🇸 Aria</option>
+                <option value="aussie">🇦🇺 Aussie</option>
+                <option value="priya">🇮🇳 Priya</option>
+              </select>
               <button onClick={() => setWakeOn(v => !v)} aria-label="Toggle wake word"
                 className={`px-2 py-1 rounded-lg text-[9px] font-black border ${wakeOn ? 'text-emerald-300 border-emerald-500/50 bg-emerald-500/10' : 'text-gray-500 border-white/10'}`}>
                 {wakeOn ? 'WAKE ON' : 'WAKE OFF'}
@@ -343,6 +355,16 @@ export function ArvisAssistant() {
                 {size === 'full' ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
               </button>
               <button onClick={() => { stopSpeaking(); setOpen(false); }} aria-label="Close Arvis to orb" title="Shrink to orb" className="p-1.5 text-gray-400 hover:text-white"><X className="w-4 h-4" /></button>
+            </div>
+
+            {/* Cinematic waveform */}
+            <div className="flex items-end justify-center gap-[3px] h-10 px-6 pt-2 shrink-0" aria-hidden>
+              {Array.from({ length: 42 }).map((_, i) => (
+                <motion.span key={i} className="w-[3px] rounded-full"
+                  style={{ background: state === 'listening' ? '#22c55e' : 'linear-gradient(180deg,#f6d365,#D4AF37)' }}
+                  animate={{ height: state === 'idle' ? 4 : [4, 8 + Math.abs(Math.sin(i * 1.7)) * 26, 5] }}
+                  transition={{ duration: 0.7, repeat: state === 'idle' ? 0 : Infinity, delay: i * 0.03 }} />
+              ))}
             </div>
 
             {/* Conversation */}
