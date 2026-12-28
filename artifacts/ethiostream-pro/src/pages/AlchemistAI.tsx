@@ -29,19 +29,43 @@ interface ConversationMeta { id: number; title: string; createdAt: string; }
 
 const CONV_STORAGE_KEY = 'jjnexus_active_conversation_id';
 
+function detectAIKeys(): Record<string, string> {
+  const keys: Record<string, string> = {};
+  if (typeof window === 'undefined') return keys;
+  const named: Record<string, string> = {
+    grok: 'jjnexus_grok_key', groq: 'jjnexus_groq_key',
+    openrouter: 'jjnexus_openrouter_key', github: 'jjnexus_github_token',
+    anthropic: 'jjnexus_api_key',
+  };
+  for (const [provider, storageKey] of Object.entries(named)) {
+    const value = (localStorage.getItem(storageKey) || '').trim();
+    if (value) keys[provider] = value;
+  }
+  if (!keys.anthropic) {
+    const alt = (localStorage.getItem('jjnexus_anthropic_key') || '').trim();
+    if (alt) keys.anthropic = alt;
+  }
+  // Rescue keys saved under any other name / wrong field, by prefix
+  for (let i = 0; i < localStorage.length; i++) {
+    const storageKey = localStorage.key(i);
+    if (!storageKey) continue;
+    const value = (localStorage.getItem(storageKey) || '').trim();
+    if (!value) continue;
+    if (value.startsWith('gsk_') && !keys.groq) keys.groq = value;
+    else if (value.startsWith('sk-ant-') && !keys.anthropic) keys.anthropic = value;
+    else if (value.startsWith('sk-or-') && !keys.openrouter) keys.openrouter = value;
+    else if (value.startsWith('xai-') && !keys.grok) keys.grok = value;
+  }
+  return keys;
+}
 function getAIHeaders(): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (typeof window === 'undefined') return h;
-  const grokKey = localStorage.getItem('jjnexus_grok_key') || '';
-  const groqKey = localStorage.getItem('jjnexus_groq_key') || '';
-  const openrouterKey = localStorage.getItem('jjnexus_openrouter_key') || '';
-  const githubToken = localStorage.getItem('jjnexus_github_token') || '';
-  const anthropicKey = localStorage.getItem('jjnexus_api_key') || localStorage.getItem('jjnexus_anthropic_key') || '';
-  if (grokKey) h['x-grok-key'] = grokKey;
-  if (groqKey) h['x-groq-key'] = groqKey;
-  if (openrouterKey) h['x-openrouter-key'] = openrouterKey;
-  if (githubToken) h['x-github-token'] = githubToken;
-  if (anthropicKey) h['x-anthropic-key'] = anthropicKey;
+  const keys = detectAIKeys();
+  if (keys.grok) h['x-grok-key'] = keys.grok;
+  if (keys.groq) h['x-groq-key'] = keys.groq;
+  if (keys.openrouter) h['x-openrouter-key'] = keys.openrouter;
+  if (keys.github) h['x-github-token'] = keys.github;
+  if (keys.anthropic) h['x-anthropic-key'] = keys.anthropic;
   return h;
 }
 
@@ -437,6 +461,7 @@ export default function AlchemistAI() {
           headers: getAIHeaders(),
           body: JSON.stringify({
             model: 'alchemist',
+            aiKeys: detectAIKeys(),
             messages: [...chatMessages.filter(message => message.id !== 'welcome').map(message => ({ role: message.role, content: message.content })), { role: 'user', content: context }],
             temperature: 0.35,
             maxTokens: 1200,

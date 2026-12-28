@@ -47,15 +47,17 @@ async function callClaude(messages: ChatMessage[], temperature: number, maxToken
 
 type CompatProvider = { name: string; baseUrl: string; apiKey: string; models: string[]; extraHeaders?: Record<string, string> };
 function compatProviders(req: Request): CompatProvider[] {
-  const header = (name: string) => (req.headers[name] as string) || "";
+  const bodyKeys = ((req.body as any)?.aiKeys ?? {}) as Record<string, string>;
+  const header = (name: string) => ((req.headers[name] as string) || "").trim();
+  const bodyKey = (name: string) => String(bodyKeys[name] || "").trim();
   const providers: CompatProvider[] = [];
-  const groqKey = header("x-groq-key") || process.env.GROQ_API_KEY || "";
+  const groqKey = header("x-groq-key") || bodyKey("groq") || process.env.GROQ_API_KEY || "";
   if (groqKey) providers.push({ name: "groq", baseUrl: "https://api.groq.com/openai/v1", apiKey: groqKey, models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] });
-  const grokKey = header("x-grok-key") || process.env.XAI_API_KEY || "";
+  const grokKey = header("x-grok-key") || bodyKey("grok") || process.env.XAI_API_KEY || "";
   if (grokKey) providers.push({ name: "grok", baseUrl: "https://api.x.ai/v1", apiKey: grokKey, models: ["grok-3-mini"] });
-  const openrouterKey = header("x-openrouter-key") || process.env.OPENROUTER_API_KEY || "";
+  const openrouterKey = header("x-openrouter-key") || bodyKey("openrouter") || process.env.OPENROUTER_API_KEY || "";
   if (openrouterKey) providers.push({ name: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: openrouterKey, models: ["meta-llama/llama-3.3-70b-instruct:free"], extraHeaders: { "HTTP-Referer": "https://jjnexuspro.app", "X-Title": "JJ NEXUS PRO" } });
-  const githubToken = header("x-github-token") || "";
+  const githubToken = header("x-github-token") || bodyKey("github") || "";
   if (githubToken) providers.push({ name: "github", baseUrl: "https://models.inference.ai.azure.com", apiKey: githubToken, models: ["meta-llama/Llama-3.3-70B-Instruct"] });
   return providers;
 }
@@ -100,7 +102,7 @@ router.post("/chat", async (req, res) => {
   const temperature = typeof body.temperature === "number" ? Math.min(1, Math.max(0, body.temperature)) : 0.35;
   const maxTokens = typeof body.maxTokens === "number" ? Math.min(4096, Math.max(128, Math.floor(body.maxTokens))) : 1200;
   const failures: string[] = [];
-  const userAnthropicKey = (req.headers["x-anthropic-key"] as string) || undefined;
+  const userAnthropicKey = ((req.headers["x-anthropic-key"] as string) || String(((req.body as any)?.aiKeys ?? {}).anthropic || "")).trim() || undefined;
   const attempts: Array<{ name: string; run: () => Promise<string> }> = requestedModel === "claude"
     ? [
         { name: "claude", run: () => callClaude(body.messages as ChatMessage[], temperature, maxTokens, userAnthropicKey) },

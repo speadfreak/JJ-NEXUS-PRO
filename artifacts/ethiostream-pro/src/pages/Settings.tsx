@@ -57,7 +57,7 @@ function ApiProviderCard({ provider }: { provider: ApiProvider }) {
   const [testResult, setTestResult] = useState<'success'|'fail'|null>(null)
   const isSet = value.length > 8
 
-  const handleSave = () => { localStorage.setItem(provider.storageKey, value); setSaved(true); setTestResult(null); setTimeout(() => setSaved(false), 2000) }
+  const handleSave = () => { const clean = value.trim(); setValue(clean); localStorage.setItem(provider.storageKey, clean); setSaved(true); setTestResult(null); setTimeout(() => setSaved(false), 2000) }
   const handleClear = () => { localStorage.removeItem(provider.storageKey); setValue(''); setTestResult(null) }
   const handleTest = async () => {
     if (!value || !provider.testFn) return; setTesting(true); setTestResult(null)
