@@ -214,6 +214,13 @@ export function ArvisAssistant() {
         const heard = String(result[0]?.transcript || '').trim();
         if (!result.isFinal) {
           if (Date.now() < expectCommandUntilRef.current) setInterim(heard);
+          // Speak-to-interrupt on INTERIM results: don't wait for final
+          if (/\b(arvis|jarvis)\b|stop talking|be quiet/i.test(heard) && audioRef.current && !audioRef.current.paused) {
+            stopSpeaking();
+            expectCommandUntilRef.current = Date.now() + 10000;
+            setState('listening');
+            setOpen(true);
+          }
           continue;
         }
         setInterim('');
@@ -246,10 +253,13 @@ export function ArvisAssistant() {
     };
     rec.onend = () => {
       earRunningRef.current = false;
-      if (!stopped) window.setTimeout(() => { if (!stopped) { try { rec.start(); } catch {} } }, 300);
+      if (!stopped) window.setTimeout(() => { if (!stopped) { try { rec.start(); } catch {} } }, 120);
     };
     rec.onerror = (event: any) => {
       earRunningRef.current = false;
+      if (event?.error === 'no-speech' || event?.error === 'aborted' || event?.error === 'network') {
+        window.setTimeout(() => { if (!stopped) { try { rec.start(); } catch {} } }, 150);
+      }
       if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
         const retry = () => { try { rec.start(); } catch {} window.removeEventListener('pointerdown', retry); };
         window.addEventListener('pointerdown', retry);
@@ -260,7 +270,7 @@ export function ArvisAssistant() {
     // Watchdog: if the ear silently died, revive it
     const watchdog = window.setInterval(() => {
       if (!stopped && !earRunningRef.current) { try { rec.start(); } catch {} }
-    }, 4000);
+    }, 2000);
     return () => { stopped = true; window.clearInterval(watchdog); try { rec.stop(); } catch {} };
   }, [wakeOn, handleCommand, speak, push, stopSpeaking]);
 
@@ -290,8 +300,8 @@ export function ArvisAssistant() {
         {open && (
           <div className="fixed inset-0 flex items-center justify-center pointer-events-none" style={{ zIndex: 2147482999 }}>
           <motion.div
-            initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.94 }}
-            transition={{ type: 'spring', damping: 26, stiffness: 260 }}
+            initial={{ opacity: 0, scale: 0.55, y: 120, filter: 'blur(14px)' }} animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }} exit={{ opacity: 0, scale: 0.6, y: 100, filter: 'blur(10px)' }}
+            transition={{ type: 'spring', damping: 20, stiffness: 210, mass: 0.9 }}
             className="rounded-3xl overflow-hidden flex flex-col pointer-events-auto"
             style={{
               ...dims,
