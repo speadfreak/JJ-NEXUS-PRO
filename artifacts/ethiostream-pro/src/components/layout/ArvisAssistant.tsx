@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'wouter';
+import { createPortal } from 'react-dom';
 import { Mic, MicOff, Send, X, Volume2, VolumeX, Sparkles, Radio, Maximize2, Minimize2, Minus, Activity } from 'lucide-react';
 import { runArvisCommand, arvisBrief } from '@/utils/arvisBrain';
 
@@ -238,7 +239,9 @@ export function ArvisAssistant() {
   const stateLabel = state === 'listening' ? 'Listening…' : state === 'thinking' ? 'Thinking…' : state === 'speaking' ? 'Speaking — tap mic to interrupt' : wakeOn ? 'Wake word on — say “Hey Arvis”' : 'Command centre online';
   const stateColor = state === 'listening' ? '#22c55e' : state === 'thinking' ? '#f59e0b' : state === 'speaking' ? '#D4AF37' : '#666';
 
-  return (
+  // Portal to body: escapes sidebar transform/overflow stacking traps so
+  // Arvis truly overlays every page, centre screen, above all content.
+  return createPortal(
     <>
       {/* Shrunk orb */}
       {!open && (
@@ -357,6 +360,7 @@ export function ArvisAssistant() {
           </div>
         )}
       </AnimatePresence>
-    </>
+    </>,
+    document.body,
   );
 }
