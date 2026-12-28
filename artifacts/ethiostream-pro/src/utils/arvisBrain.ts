@@ -84,7 +84,7 @@ async function askAI(question: string, history: Array<{ role: string; content: s
       temperature: 0.4,
       maxTokens: 900,
       messages: [
-        { role: 'system', content: `You are Arvis, Joseph's elite voice assistant inside JJ Nexus Pro. You are heard, not read. Lead with the answer in one short sentence. Use two to four short sentences unless asked for depth. No lists, markdown, symbols or emojis. Use only numbers present in the provided data, and say how old they are when it matters. If data is missing or stale, say so. Never guess a price. Explain analysis as scenarios with invalidation levels, not guaranteed signals. If you make a mistake, acknowledge and correct it fast. Context fetched at ${new Date().toISOString()}.\n\nLIVE CONTEXT:\n${context}` },
+        { role: 'system', content: `You are Arvis, Joseph's elite voice assistant inside JJ Nexus Pro. You are heard, not read. Lead with the answer in one short sentence. Use two to four short sentences unless asked for depth. No lists, markdown, symbols or emojis. Use only numbers present in the provided data, and say how old they are when it matters. If data is missing or stale, say so. Never guess a price. Explain analysis as scenarios with invalidation levels, not guaranteed signals. You CAN control the whole app interface: open pages, click tabs and buttons, scroll, sync, control music and tasks. Never say you cannot control the interface. If you make a mistake, acknowledge and correct it fast. Context fetched at ${new Date().toISOString()}.\n\nLIVE CONTEXT:\n${context}` },
         ...history.slice(-8),
         { role: 'user', content: question },
       ],
@@ -98,6 +98,32 @@ async function askAI(question: string, history: Array<{ role: string; content: s
 export async function runArvisCommand(raw: string, history: Array<{ role: string; content: string }>, navigate: (path: string) => void): Promise<ArvisResult> {
   const text = raw.trim();
   const lower = text.toLowerCase().replace(/^(hey |hi |ok )?arvis[, ]*/i, '').trim();
+
+  // Full app interface control: click any visible tab/button/link by name
+  const clickMatch = lower.match(/(?:click|press|tap|hit)\s+(?:the\s+)?(.+?)(?:\s+button|\s+tab)?$/)
+    || lower.match(/open\s+(?:the\s+)?(.+?)\s+tab$/);
+  if (clickMatch) {
+    const target = clickMatch[1].trim();
+    const els = Array.from(document.querySelectorAll<HTMLElement>('button, a, [role="tab"]'));
+    const el = els.find(e => (e.textContent || '').trim().toLowerCase() === target)
+      || els.find(e => (e.textContent || '').trim().toLowerCase().includes(target));
+    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.click(); return { text: `Done, Joseph. I clicked ${target} for you.` }; }
+    return { text: `I cannot see a ${target} button on this page. Tell me which page it is on and I will take you there first.` };
+  }
+  if (/scroll down/.test(lower)) { window.scrollBy({ top: 600, behavior: 'smooth' }); return { text: 'Scrolling down.' }; }
+  if (/scroll up/.test(lower)) { window.scrollBy({ top: -600, behavior: 'smooth' }); return { text: 'Scrolling up.' }; }
+  if (/go back/.test(lower)) { window.history.back(); return { text: 'Going back.' }; }
+  if (/refresh( the)? page|reload/.test(lower)) { window.location.reload(); return { text: 'Refreshing the page.' }; }
+  if (/stop talking|be quiet|shut up|silence/.test(lower)) {
+    window.dispatchEvent(new CustomEvent('arvis-stop'));
+    return { text: 'Okay Joseph, I will be quiet. Call my name when you need me.' };
+  }
+  if (/sync( my)? (exness|trades|journal)/.test(lower)) {
+    const btn = Array.from(document.querySelectorAll<HTMLElement>('button')).find(e => /sync/i.test(e.textContent || ''));
+    if (btn) { btn.click(); return { text: 'Syncing your Exness trades now.' }; }
+    navigate('/journal');
+    return { text: 'Opening your journal. Say sync trades again and I will press it.' };
+  }
 
   // Navigation
   const navMatch = lower.match(/(?:open|go to|show|take me to|navigate to)\s+(.+)/);

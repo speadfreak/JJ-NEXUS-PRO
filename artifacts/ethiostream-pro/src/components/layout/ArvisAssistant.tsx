@@ -48,7 +48,7 @@ export function ArvisAssistant() {
   const [size, setSize] = useState<PanelSize>('standard');
   const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null);
   const [state, setState] = useState<ArvisState>('idle');
-  const [wakeOn, setWakeOn] = useState(() => localStorage.getItem('arvis_wake') === 'true');
+  const [wakeOn, setWakeOn] = useState(() => localStorage.getItem('arvis_wake') !== 'false'); // always awake by default
   const [muted, setMuted] = useState(() => localStorage.getItem('arvis_muted') === 'true');
   const [input, setInput] = useState('');
   const [interim, setInterim] = useState('');
@@ -65,6 +65,7 @@ export function ArvisAssistant() {
   const turnRef = useRef(0); // turn_id: anything from an old turn is dropped
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<Array<{ seq: number; text: string }>>([]);
+  const startListeningRef = useRef<(() => void) | null>(null);
 
   const push = useCallback((role: Msg['role'], content: string) => {
     setMessages(prev => {
@@ -99,6 +100,10 @@ export function ArvisAssistant() {
       if (!next) {
         window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
         setState('idle');
+        // Always awake: reopen ears after answering so Joseph just talks
+        if (localStorage.getItem('arvis_wake') !== 'false') {
+          window.setTimeout(() => { if (turn === turnRef.current) startListeningRef.current?.(); }, 350);
+        }
         if (firstAudioAt) setLatency(`first audio ${Math.round(firstAudioAt - startedAt)}ms`);
         return;
       }
@@ -190,7 +195,14 @@ export function ArvisAssistant() {
     rec.start();
   }, [handleCommand, push, stopSpeaking]);
 
-  // Wake word
+  useEffect(() => { startListeningRef.current = startListening; }, [startListening]);
+  useEffect(() => {
+    const stop = () => stopSpeaking();
+    window.addEventListener('arvis-stop', stop);
+    return () => window.removeEventListener('arvis-stop', stop);
+  }, [stopSpeaking]);
+
+  // Wake word: always awake, hears "Arvis" and "stop talking" anytime
   useEffect(() => {
     localStorage.setItem('arvis_wake', String(wakeOn));
     if (!wakeOn) { try { wakeRef.current?.stop(); } catch {} return; }
@@ -203,6 +215,7 @@ export function ArvisAssistant() {
       for (const result of event.results) {
         if (!result.isFinal) continue;
         const heard = String(result[0].transcript || '');
+        if (/stop talking|be quiet/i.test(heard)) { stopSpeaking(); return; }
         if (/arvis/i.test(heard)) {
           const command = heard.replace(/.*arvis[, ]*/i, '').trim();
           if (command) handleCommand(command);
@@ -215,7 +228,7 @@ export function ArvisAssistant() {
     wakeRef.current = rec;
     try { rec.start(); } catch {}
     return () => { stopped = true; try { rec.stop(); } catch {} };
-  }, [wakeOn, handleCommand, speak, startListening]);
+  }, [wakeOn, handleCommand, speak, startListening, stopSpeaking]);
 
   const dims = size === 'full'
     ? { width: 'min(1100px, calc(100vw - 24px))', height: 'min(820px, calc(100vh - 24px))' }
@@ -239,16 +252,14 @@ export function ArvisAssistant() {
 
       <AnimatePresence>
         {open && (
+          <div className="fixed inset-0 flex items-center justify-center pointer-events-none" style={{ zIndex: 2147482999 }}>
           <motion.div
             initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.94 }}
             transition={{ type: 'spring', damping: 26, stiffness: 260 }}
-            className="fixed rounded-3xl overflow-hidden flex flex-col"
+            className="rounded-3xl overflow-hidden flex flex-col pointer-events-auto"
             style={{
-              zIndex: 2147482999,
               ...dims,
-              left: panelPos ? panelPos.x : '50%',
-              top: panelPos ? panelPos.y : '50%',
-              transform: panelPos ? undefined : 'translate(-50%, -50%)',
+              ...(panelPos ? { position: 'fixed' as const, left: panelPos.x, top: panelPos.y } : {}),
               background: 'linear-gradient(165deg, rgba(18,14,2,0.98), rgba(4,4,10,0.98))',
               border: '1px solid rgba(212,175,55,0.55)',
               boxShadow: '0 32px 90px rgba(0,0,0,0.8), 0 0 48px rgba(212,175,55,0.22)',
@@ -343,6 +354,7 @@ export function ArvisAssistant() {
               </button>
             </form>
           </motion.div>
+          </div>
         )}
       </AnimatePresence>
     </>
