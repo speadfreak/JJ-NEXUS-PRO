@@ -67,6 +67,8 @@ export function ArvisAssistant() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<Array<{ seq: number; text: string }>>([]);
   const startListeningRef = useRef<(() => void) | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   const push = useCallback((role: Msg['role'], content: string) => {
     setMessages(prev => {
@@ -135,7 +137,7 @@ export function ArvisAssistant() {
     if (!text) return;
     stopSpeaking();
     const turn = turnRef.current;
-    setOpen(true);
+    if (/open (arvis|command|yourself)|show yourself|come out/.test(text.toLowerCase())) setOpen(true);
     push('user', text);
     setState('thinking');
     const t0 = performance.now();
@@ -221,7 +223,6 @@ export function ArvisAssistant() {
         const wake = heard.match(/\b(?:hey|yo|wsg|what'?s up|what up|hello|hi|okay|ok)?[, ]*(?:arvis|jarvis|avis|arviz|harvis)\b[, ]*(.*)$/i);
         if (wake) {
           const command = (wake[1] || '').trim();
-          setOpen(true);
           if (command && command.length > 2) handleCommand(command);
           else {
             const greetings = [
@@ -264,8 +265,8 @@ export function ArvisAssistant() {
       {!open && (
         <button onClick={() => setOpen(true)} aria-label="Open Arvis command centre" title="Arvis — tap to open"
           className="fixed bottom-5 right-5 w-14 h-14 rounded-full flex items-center justify-center shadow-2xl"
-          style={{ zIndex: 2147483000, background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 45%, #7a5c00)', border: '2px solid rgba(255,215,0,0.8)', boxShadow: '0 0 28px rgba(212,175,55,0.65)' }}>
-          <Sparkles className="w-6 h-6 text-black" />
+          style={{ zIndex: 2147483000, background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 45%, #7a5c00)', border: '2px solid rgba(255,215,0,0.8)', boxShadow: state === 'listening' ? '0 0 36px rgba(34,197,94,0.95)' : state === 'speaking' ? '0 0 36px rgba(212,175,55,0.95)' : '0 0 28px rgba(212,175,55,0.65)' }}>
+          {state === 'listening' ? <Radio className="w-6 h-6 text-black animate-pulse" /> : <Sparkles className={`w-6 h-6 text-black ${state === 'speaking' ? 'animate-pulse' : ''}`} />}
           <span className="absolute -bottom-1 -right-1 text-[8px] font-black bg-black text-[var(--gold)] px-1.5 py-0.5 rounded-full border border-[rgba(212,175,55,0.5)]">ARVIS</span>
         </button>
       )}
