@@ -217,15 +217,32 @@ export function ArvisAssistant() {
         if (!result.isFinal) continue;
         const heard = String(result[0].transcript || '');
         if (/stop talking|be quiet/i.test(heard)) { stopSpeaking(); return; }
-        if (/arvis/i.test(heard)) {
-          const command = heard.replace(/.*arvis[, ]*/i, '').trim();
-          if (command) handleCommand(command);
-          else { setOpen(true); speak('Yes Joseph, I am listening.'); startListening(); }
+        // Wake phrases: hey/yo/wsg/what up/hello/hi + Arvis (incl. mishearings), or bare name
+        const wake = heard.match(/\b(?:hey|yo|wsg|what'?s up|what up|hello|hi|okay|ok)?[, ]*(?:arvis|jarvis|avis|arviz|harvis)\b[, ]*(.*)$/i);
+        if (wake) {
+          const command = (wake[1] || '').trim();
+          setOpen(true);
+          if (command && command.length > 2) handleCommand(command);
+          else {
+            const greetings = [
+              'Yo Joseph, Arvis awake. What are we doing?',
+              'Hey Joseph, I am here. Talk to me.',
+              'What up Joseph, command centre listening.',
+              'Hello Joseph, fully awake. Give me the command.',
+            ];
+            speak(greetings[Math.floor(Math.random() * greetings.length)]);
+            window.setTimeout(() => startListening(), 1600);
+          }
         }
       }
     };
-    rec.onend = () => { if (!stopped) { try { rec.start(); } catch {} } };
-    rec.onerror = () => {};
+    rec.onend = () => { if (!stopped) window.setTimeout(() => { if (!stopped) { try { rec.start(); } catch {} } }, 400); };
+    rec.onerror = (event: any) => {
+      if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+        const retry = () => { try { rec.start(); } catch {} window.removeEventListener('pointerdown', retry); };
+        window.addEventListener('pointerdown', retry);
+      }
+    };
     wakeRef.current = rec;
     try { rec.start(); } catch {}
     return () => { stopped = true; try { rec.stop(); } catch {} };
