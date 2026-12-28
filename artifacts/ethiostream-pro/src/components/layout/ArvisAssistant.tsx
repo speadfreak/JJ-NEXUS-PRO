@@ -175,28 +175,16 @@ export function ArvisAssistant() {
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' }); }, [messages, open, state]);
   useEffect(() => { localStorage.setItem('arvis_muted', String(muted)); if (muted) stopSpeaking(); }, [muted, stopSpeaking]);
 
+  // ── Unified always-awake ear: ONE continuous recognizer ──────────────────
+  // Two recognizers (wake + push-to-talk) fight in Chrome and both die.
+  // This single engine handles wake phrases, commands, interrupts, and
+  // auto-restarts itself with a watchdog so she never goes deaf.
+  const expectCommandUntilRef = useRef(0);
+  const earRunningRef = useRef(false);
   const startListening = useCallback(() => {
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) { push('assistant', 'Voice recognition is not supported in this browser, Joseph. Type to me instead. I obey typed commands exactly the same.'); setOpen(true); return; }
-    stopSpeaking(); // interrupt under 100ms: flush before anything else
-    try { recognitionRef.current?.stop(); } catch {}
-    const rec = new SR();
-    rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = false;
-    rec.onresult = (event: any) => {
-      let finalText = ''; let interimText = '';
-      for (const result of event.results) {
-        if (result.isFinal) finalText += result[0].transcript;
-        else interimText += result[0].transcript;
-      }
-      setInterim(interimText);
-      if (finalText.trim()) { setInterim(''); handleCommand(finalText); }
-    };
-    rec.onend = () => { setState(s => (s === 'listening' ? 'idle' : s)); setInterim(''); };
-    rec.onerror = () => { setState('idle'); setInterim(''); };
-    recognitionRef.current = rec;
+    expectCommandUntilRef.current = Date.now() + 10000;
     setState('listening');
-    rec.start();
-  }, [handleCommand, push, stopSpeaking]);
+  }, []);
 
   useEffect(() => { startListeningRef.current = startListening; }, [startListening]);
   useEffect(() => {
@@ -205,49 +193,72 @@ export function ArvisAssistant() {
     return () => window.removeEventListener('arvis-stop', stop);
   }, [stopSpeaking]);
 
-  // Wake word: always awake, hears "Arvis" and "stop talking" anytime
   useEffect(() => {
     localStorage.setItem('arvis_wake', String(wakeOn));
-    if (!wakeOn) { try { wakeRef.current?.stop(); } catch {} return; }
+    if (!wakeOn) return;
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) return;
     let stopped = false;
     const rec = new SR();
-    rec.lang = 'en-US'; rec.interimResults = false; rec.continuous = true;
+    rec.lang = 'en-US';
+    rec.interimResults = true;
+    rec.continuous = true;
+    rec.maxAlternatives = 3;
+    rec.onstart = () => { earRunningRef.current = true; };
     rec.onresult = (event: any) => {
-      for (const result of event.results) {
-        if (!result.isFinal) continue;
-        const heard = String(result[0].transcript || '');
-        if (/stop talking|be quiet/i.test(heard)) { stopSpeaking(); return; }
-        // Wake phrases: hey/yo/wsg/what up/hello/hi + Arvis (incl. mishearings), or bare name
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const heard = String(result[0]?.transcript || '').trim();
+        if (!result.isFinal) {
+          if (Date.now() < expectCommandUntilRef.current) setInterim(heard);
+          continue;
+        }
+        setInterim('');
+        if (!heard) continue;
+        if (/stop talking|be quiet/i.test(heard)) { stopSpeaking(); continue; }
         const wake = heard.match(/\b(?:hey|yo|wsg|what'?s up|what up|hello|hi|okay|ok)?[, ]*(?:arvis|jarvis|avis|arviz|harvis)\b[, ]*(.*)$/i);
         if (wake) {
           const command = (wake[1] || '').trim();
-          if (command && command.length > 2) handleCommand(command);
+          if (command.length > 2) { expectCommandUntilRef.current = 0; handleCommand(command); }
           else {
+            expectCommandUntilRef.current = Date.now() + 10000;
             const greetings = [
               'Yo Joseph, Arvis awake. What are we doing?',
               'Hey Joseph, I am here. Talk to me.',
               'What up Joseph, command centre listening.',
               'Hello Joseph, fully awake. Give me the command.',
             ];
+            push('assistant', greetings[Math.floor(Math.random() * greetings.length)]);
             speak(greetings[Math.floor(Math.random() * greetings.length)]);
-            window.setTimeout(() => startListening(), 1600);
+            setState('listening');
           }
+          continue;
+        }
+        if (Date.now() < expectCommandUntilRef.current) {
+          expectCommandUntilRef.current = 0;
+          handleCommand(heard);
         }
       }
     };
-    rec.onend = () => { if (!stopped) window.setTimeout(() => { if (!stopped) { try { rec.start(); } catch {} } }, 400); };
+    rec.onend = () => {
+      earRunningRef.current = false;
+      if (!stopped) window.setTimeout(() => { if (!stopped) { try { rec.start(); } catch {} } }, 300);
+    };
     rec.onerror = (event: any) => {
+      earRunningRef.current = false;
       if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
         const retry = () => { try { rec.start(); } catch {} window.removeEventListener('pointerdown', retry); };
         window.addEventListener('pointerdown', retry);
       }
     };
-    wakeRef.current = rec;
+    recognitionRef.current = rec;
     try { rec.start(); } catch {}
-    return () => { stopped = true; try { rec.stop(); } catch {} };
-  }, [wakeOn, handleCommand, speak, startListening, stopSpeaking]);
+    // Watchdog: if the ear silently died, revive it
+    const watchdog = window.setInterval(() => {
+      if (!stopped && !earRunningRef.current) { try { rec.start(); } catch {} }
+    }, 4000);
+    return () => { stopped = true; window.clearInterval(watchdog); try { rec.stop(); } catch {} };
+  }, [wakeOn, handleCommand, speak, push, stopSpeaking]);
 
   const dims = size === 'full'
     ? { width: 'min(1100px, calc(100vw - 24px))', height: 'min(820px, calc(100vh - 24px))' }
