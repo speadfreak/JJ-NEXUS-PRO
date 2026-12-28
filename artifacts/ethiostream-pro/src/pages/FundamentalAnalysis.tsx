@@ -226,6 +226,7 @@ export default function FundamentalAnalysis() {
 
   // Live central bank rates from backend (AI web_search powered)
   const [liveRates, setLiveRates] = useState<{ rates: Record<string, number>; fetchedAt: string; source: string; cached?: boolean } | null>(null);
+  const [macro, setMacro] = useState<any>(null);
   const [ratesLoading, setRatesLoading] = useState(false);
   const [confluenceCtx, setConfluenceCtx] = useState<ConfluenceContext | null>(null);
   useEffect(() => { loadConfluenceContext().then(setConfluenceCtx).catch(() => {}); }, []);
@@ -235,19 +236,35 @@ export default function FundamentalAnalysis() {
   const fetchLiveRates = async (force = false) => {
     setRatesLoading(true);
     try {
-      const url = force ? '/api/proxy/central-bank-rates?force=true' : '/api/proxy/central-bank-rates';
-      const res = await fetch(url);
-      if (res.ok) { const data = await res.json(); setLiveRates(data); }
+      const [ratesRes, macroRes] = await Promise.all([
+        fetch(force ? '/api/proxy/central-bank-rates?force=true' : '/api/proxy/central-bank-rates'),
+        fetch(force ? '/api/proxy/macro-data?force=true' : '/api/proxy/macro-data'),
+      ]);
+      if (ratesRes.ok) setLiveRates(await ratesRes.json());
+      if (macroRes.ok) setMacro(await macroRes.json());
     } catch {} finally { setRatesLoading(false); }
   };
 
   // Merge live rates into the bank data — live rates override hardcoded rates
   const bankData: CentralBankData[] = REAL_CENTRAL_BANK_DATA.map(bank => {
-    if (!liveRates?.rates) return bank;
-    const liveRate = liveRates.rates[bank.currency];
-    if (liveRate === undefined || isNaN(liveRate)) return bank;
-    const rateChange = +(liveRate - bank.previousRate).toFixed(2);
-    return { ...bank, currentRate: liveRate, rateChange };
+    const m = macro?.currencies?.[bank.currency];
+    const liveRate = m?.policyRate ?? liveRates?.rates?.[bank.currency];
+    if (liveRate === undefined || liveRate === null || isNaN(liveRate)) return bank;
+    return {
+      ...bank,
+      currentRate: +Number(liveRate).toFixed(2),
+      previousRate: m?.previousRate ?? bank.previousRate,
+      rateChange: m?.lastChangeBps !== null && m?.lastChangeBps !== undefined ? m.lastChangeBps / 100 : +(liveRate - bank.previousRate).toFixed(2),
+      lastDecision: m?.lastDecision ?? bank.lastDecision,
+      lastDecisionAmount: m?.lastChangeBps ? Math.abs(m.lastChangeBps) / 100 : bank.lastDecisionAmount,
+      lastMeetingDate: m?.lastChangeDate ?? bank.lastMeetingDate,
+      currentInflation: m?.cpi?.value ?? bank.currentInflation,
+      inflationStatus: (m?.cpi?.value ?? bank.currentInflation) > bank.inflationTarget + 0.3 ? 'Above Target' as const : (m?.cpi?.value ?? bank.currentInflation) < bank.inflationTarget - 0.3 ? 'Below Target' as const : 'At Target' as const,
+      gdpGrowth: m?.gdpGrowth?.value ?? bank.gdpGrowth,
+      unemploymentRate: m?.unemployment?.value ?? bank.unemploymentRate,
+      bias: m?.lastDecision === 'Hike' ? 'Hawkish' as const : m?.lastDecision === 'Cut' ? 'Dovish' as const : bank.bias,
+      trend: m?.lastDecision === 'Hike' ? 'Hiking Cycle' as const : m?.lastDecision === 'Cut' ? 'Cutting Cycle' as const : 'On Hold' as const,
+    };
   });
 
   const [baseCcy, quoteCcy] = pair.includes('XAU') ? ['XAU', 'USD']
@@ -424,12 +441,12 @@ Note: This analysis is based on real current data fetched via web search. All da
               <div className="flex items-center gap-2 mt-0.5">
                 {liveRates ? (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-500/10 text-green-400 border border-green-500/30">
-                    🟢 LIVE RATES · {liveRates.source === 'web_search' ? 'Web Search' : liveRates.source === 'groq' ? 'AI' : liveRates.source === 'ecb' ? 'ECB' : 'Cached'} · {new Date(liveRates.fetchedAt).toLocaleTimeString()}
+                    🟢 LIVE MACRO · FRED + official central banks + World Bank · {macro ? new Date(macro.fetchedAt).toLocaleString() : new Date(liveRates.fetchedAt).toLocaleTimeString()}
                   </span>
                 ) : ratesLoading ? (
                   <span className="text-[10px] text-[#555]">⏳ Fetching live rates...</span>
                 ) : (
-                  <span className="text-[10px] text-[#444]">May 2026 data</span>
+                  <span className="text-[10px] text-[#444]">Loading live macro data…</span>
                 )}
                 <button onClick={() => fetchLiveRates(true)} disabled={ratesLoading} className="text-[10px] text-[#444] hover:text-[var(--gold)] transition-colors disabled:opacity-40" title="Force refresh rates — busts cache and fetches current data">
                   <RefreshCcw className={`w-3 h-3 ${ratesLoading ? 'animate-spin' : ''}`} />
@@ -646,7 +663,7 @@ Note: This analysis is based on real current data fetched via web search. All da
             <motion.div key="rates" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="p-4 rounded-xl border border-[rgba(212,175,55,0.15)] bg-black/40">
                 <p className="text-[var(--gold)] font-bold text-xs uppercase tracking-widest mb-3 flex items-center gap-2">
-                  <BarChart2 className="w-3.5 h-3.5" /> Global Interest Rates — May 2026
+                  <BarChart2 className="w-3.5 h-3.5" /> Global Interest Rates — Live
                 </p>
                 <ResponsiveContainer width="100%" height={260}>
                   <BarChart data={barData} layout="vertical">
@@ -685,12 +702,45 @@ Note: This analysis is based on real current data fetched via web search. All da
                     );
                   })}
                 </div>
+                <div className="mt-4 overflow-x-auto">
+                  <p className="text-[var(--gold)] font-bold text-[10px] uppercase tracking-widest mb-2">Deep Macro Comparison — all majors, live</p>
+                  <table className="w-full text-[10px] min-w-[520px]">
+                    <thead><tr className="text-[#555] text-left">
+                      <th className="py-1 pr-2">Ccy</th><th className="py-1 pr-2">Policy</th><th className="py-1 pr-2">Last change</th>
+                      <th className="py-1 pr-2">CPI y/y</th><th className="py-1 pr-2">Real rate</th><th className="py-1 pr-2">GDP</th><th className="py-1">Unemp</th>
+                    </tr></thead>
+                    <tbody>
+                      {[...bankData].sort((a, b) => b.currentRate - a.currentRate).map(bank => {
+                        const m = macro?.currencies?.[bank.currency];
+                        return (
+                          <tr key={bank.currency} className="border-t border-white/[0.04] text-gray-300">
+                            <td className="py-1.5 pr-2 font-black text-white">{bank.flag} {bank.currency}</td>
+                            <td className="py-1.5 pr-2 font-mono text-[var(--gold)] font-bold">{bank.currentRate.toFixed(2)}%</td>
+                            <td className="py-1.5 pr-2">{m?.lastDecision ? `${m.lastDecision} ${m.lastChangeBps > 0 ? '+' : ''}${m.lastChangeBps}bp · ${m.lastChangeDate}` : '—'}</td>
+                            <td className="py-1.5 pr-2">{m?.cpi ? `${m.cpi.value}% (${String(m.cpi.date).slice(0, 7)})` : '—'}</td>
+                            <td className="py-1.5 pr-2 font-bold" style={{ color: (m?.realRate ?? 0) >= 0 ? '#22c55e' : '#f87171' }}>{m?.realRate !== null && m?.realRate !== undefined ? `${m.realRate}%` : '—'}</td>
+                            <td className="py-1.5 pr-2">{m?.gdpGrowth ? `${m.gdpGrowth.value}% (${m.gdpGrowth.year})` : '—'}</td>
+                            <td className="py-1.5">{m?.unemployment ? `${m.unemployment.value}% (${m.unemployment.year})` : '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <p className="mt-1 text-[9px] text-gray-600">Real rate = policy − CPI y/y. Positive real + hiking = restrictive/hawkish; negative real + cutting = dovish fuel.</p>
+                </div>
                 <div className="mt-4 p-3 rounded-lg bg-[rgba(212,175,55,0.04)] border border-[rgba(212,175,55,0.1)]">
                   <p className="text-[var(--gold)] font-bold text-[10px] uppercase tracking-widest mb-2">Carry Trade Opportunity Map</p>
                   <div className="space-y-1 text-[10px]">
-                    <p className="text-gray-400">🟢 <strong className="text-white">Best carry LONG:</strong> USDJPY (+3.00%), USDCHF (+3.75%) — borrow low, invest high</p>
-                    <p className="text-gray-400">🟡 <strong className="text-white">Narrowing spread:</strong> EURUSD, GBPUSD as ECB/BOE cut faster than FED</p>
-                    <p className="text-gray-400">📊 <strong className="text-white">FED at 3.75%</strong> — still highest among major central banks; USD carry advantage persisting</p>
+                    {(() => {
+                      const sorted = [...bankData].sort((a, b) => b.currentRate - a.currentRate);
+                      const hi = sorted[0]; const lo = sorted[sorted.length - 1];
+                      const fed = bankData.find(b => b.currency === 'USD');
+                      return (<>
+                        <p className="text-gray-400">🟢 <strong className="text-white">Widest carry:</strong> long {hi.currency} ({hi.currentRate.toFixed(2)}%) vs short {lo.currency} ({lo.currentRate.toFixed(2)}%) = {(hi.currentRate - lo.currentRate).toFixed(2)}% spread</p>
+                        <p className="text-gray-400">📊 <strong className="text-white">FED at {fed?.currentRate.toFixed(2)}%</strong> — rank #{sorted.findIndex(b => b.currency === 'USD') + 1} of {sorted.length} majors by policy rate</p>
+                        <p className="text-gray-400">⚖️ <strong className="text-white">Real-rate leader:</strong> {[...bankData].sort((a, b) => (macro?.currencies?.[b.currency]?.realRate ?? -99) - (macro?.currencies?.[a.currency]?.realRate ?? -99))[0]?.currency} — tightest policy after inflation</p>
+                      </>);
+                    })()}
                   </div>
                 </div>
               </div>
@@ -773,7 +823,7 @@ Note: This analysis is based on real current data fetched via web search. All da
         <div className="flex items-start gap-2 p-3 rounded-lg bg-[rgba(234,179,8,0.04)] border border-[rgba(234,179,8,0.15)]">
           <AlertTriangle className="w-4 h-4 text-yellow-500 shrink-0 mt-0.5" />
           <p className="text-[#555] text-xs leading-relaxed">
-            Central bank data verified May 2026. Interest rates reflect last confirmed meeting decisions. Always verify with official central bank sources before trading. This is not financial advice.
+            Live macro fetched {macro ? new Date(macro.fetchedAt).toLocaleString() : '…'} from FRED (Federal Reserve Bank of St. Louis), official central-bank APIs where available, and the World Bank. CPI is year-on-year from the latest published index; GDP/unemployment are latest annual World Bank releases — each card shows its source date. Always verify with official central bank sources before trading. This is not financial advice.
           </p>
         </div>
 

@@ -719,11 +719,255 @@ Rules:
   res.json({ rates: fallback, cached: false, source: "fallback", fetchedAt: new Date().toISOString() });
 });
 
+
+// ── Macro data: policy rates + last change + CPI + GDP + unemployment ──────
+// Sources: FRED (Federal Reserve Bank of St. Louis) CSV, official central
+// bank APIs (ECB/BoC/RBA/RBNZ overrides), World Bank. No AI-guessed numbers.
+let macroCache: { data: any; timestamp: number } | null = null;
+const MACRO_TTL = 6 * 60 * 60 * 1000;
+
+async function fetchFredSeries(seriesId: string, attempt = 0): Promise<Array<{ date: string; value: number }>> {
+  try {
+    const start = new Date(Date.now() - 4 * 365 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const resp = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${seriesId}&cosd=${start}`, {
+      headers: { "User-Agent": "JJNexusPro/2.0", Accept: "text/csv" },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) {
+      if (attempt < 1) { await new Promise(r => setTimeout(r, 500)); return fetchFredSeries(seriesId, attempt + 1); }
+      return [];
+    }
+    const text = await resp.text();
+    const rows: Array<{ date: string; value: number }> = [];
+    for (const line of text.trim().split("\n").slice(1)) {
+      const [date, raw] = line.split(",");
+      const value = Number(raw);
+      if (date && Number.isFinite(value)) rows.push({ date, value });
+    }
+    if (!rows.length && attempt < 1) { await new Promise(r => setTimeout(r, 500)); return fetchFredSeries(seriesId, attempt + 1); }
+    return rows;
+  } catch {
+    if (attempt < 1) { await new Promise(r => setTimeout(r, 500)); return fetchFredSeries(seriesId, attempt + 1); }
+    return [];
+  }
+}
+
+function lastChange(rows: Array<{ date: string; value: number }>) {
+  if (!rows.length) return null;
+  const current = rows[rows.length - 1];
+  for (let i = rows.length - 2; i >= 0; i--) {
+    if (Math.abs(rows[i].value - current.value) > 0.001) {
+      return {
+        current: current.value, currentDate: current.date,
+        previous: rows[i].value,
+        changeBps: Math.round((current.value - rows[i].value) * 100),
+        changeDate: rows[i + 1].date,
+      };
+    }
+  }
+  return { current: current.value, currentDate: current.date, previous: current.value, changeBps: 0, changeDate: rows[0].date };
+}
+
+async function fetchWorldBank(country: string, indicator: string): Promise<{ value: number; year: string } | null> {
+  try {
+    const resp = await fetch(`https://api.worldbank.org/v2/country/${country}/indicator/${indicator}?format=json&per_page=8`, {
+      headers: { Accept: "application/json", "User-Agent": "JJNexusPro/2.0" },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json() as any;
+    const rows = Array.isArray(data?.[1]) ? data[1] : [];
+    const hit = rows.find((r: any) => r?.value !== null && r?.value !== undefined);
+    return hit ? { value: +Number(hit.value).toFixed(2), year: String(hit.date) } : null;
+  } catch { return null; }
+}
+
+const MACRO_MAP: Record<string, { policy: string[]; cpi: string[]; wb: string }> = {
+  USD: { policy: ["DFEDTARU", "IRSTCI01USM156N"], cpi: ["CPIAUCSL"], wb: "USA" },
+  EUR: { policy: ["ECBDFR", "IRSTCI01EZM156N"], cpi: ["CP0000EZ19M086NEST"], wb: "EMU" },
+  GBP: { policy: ["IRSTCI01GBM156N"], cpi: ["GBRCPIALLMINMEI"], wb: "GBR" },
+  JPY: { policy: ["IRSTCI01JPM156N"], cpi: ["JPNCPIALLMINMEI"], wb: "JPN" },
+  CHF: { policy: ["IRSTCI01CHM156N"], cpi: ["CHECPIALLMINMEI"], wb: "CHE" },
+  AUD: { policy: ["IRSTCI01AUM156N"], cpi: ["AUSCPIALLQINMEI"], wb: "AUS" },
+  NZD: { policy: ["IRSTCI01NZM156N"], cpi: ["NZLCPIALLQINMEI"], wb: "NZL" },
+  CAD: { policy: ["IRSTCI01CAM156N"], cpi: ["CANCPIALLMINMEI"], wb: "CAN" },
+};
+
+async function fetchBoERate(): Promise<number | null> {
+  try {
+    const resp = await fetch("https://www.bankofengland.co.uk/boeapps/database/fromshowcolumns.asp?Travel=SU&into=GBP&SeriesCodes=IUDBEDR&UsingCodes=Y&CSVF=TN&UsingCodes=Y&VPD=Y", {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; JJNexusPro/2.0)", Accept: "text/csv" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) return null;
+    const lines = (await resp.text()).trim().split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const parts = lines[i].split(",");
+      if (!/\d/.test(parts[0] || "")) continue;
+      const v = Number(parts[1]);
+      if (Number.isFinite(v) && v > 0 && v < 20) return v;
+    }
+    return null;
+  } catch { return null; }
+}
+async function fetchSNBRate(): Promise<number | null> {
+  try {
+    const resp = await fetch("https://data.snb.ch/api/cube/snbgwdzid/data/csv/en?dimSel=D0(LZ)", {
+      headers: { "User-Agent": "JJNexusPro/2.0", Accept: "text/csv" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) return null;
+    const lines = (await resp.text()).trim().split("\n").filter(l => l.includes(";"));
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const parts = lines[i].split(";");
+      const v = Number(parts[parts.length - 1].replace(/"/g, ""));
+      if (Number.isFinite(v) && v > -2 && v < 20) return v;
+    }
+    return null;
+  } catch { return null; }
+}
+
+router.get("/macro-data", async (req, res) => {
+  const force = req.query.force === "true";
+  if (!force && macroCache && Date.now() - macroCache.timestamp < MACRO_TTL) {
+    res.json({ ...macroCache.data, cached: true });
+    return;
+  }
+  const [ecbRate, bocRate, rbaRate, rbnzRate, boeRate, snbRate] = await Promise.all([
+    fetchECBRate(), fetchBoCRate(), fetchRBARate(), fetchRBNZRate(), fetchBoERate(), fetchSNBRate(),
+  ]);
+  const official: Record<string, number | null> = { EUR: ecbRate, CAD: bocRate, AUD: rbaRate, NZD: rbnzRate, GBP: boeRate, CHF: snbRate };
+  const currencies: Record<string, any> = {};
+  await Promise.all(Object.entries(MACRO_MAP).map(async ([code, cfg]) => {
+    let policyRows: Array<{ date: string; value: number }> = [];
+    let policySeries = "";
+    for (const series of cfg.policy) {
+      policyRows = await fetchFredSeries(series);
+      if (policyRows.length) { policySeries = series; break; }
+    }
+    let cpiRows: Array<{ date: string; value: number }> = [];
+    let cpiSeries = "";
+    for (const series of cfg.cpi) {
+      cpiRows = await fetchFredSeries(series);
+      if (cpiRows.length) { cpiSeries = series; break; }
+    }
+    const [gdp, unemployment, cpiAnnual] = await Promise.all([
+      fetchWorldBank(cfg.wb, "NY.GDP.MKTP.KD.ZG"),
+      fetchWorldBank(cfg.wb, "SL.UEM.TOTL.ZS"),
+      fetchWorldBank(cfg.wb, "FP.CPI.TOTL.ZG"),
+    ]);
+    const change = lastChange(policyRows);
+    const officialRate = official[code];
+    const policyRate = officialRate ?? change?.current ?? null;
+    const cpiYoy = (() => {
+      if (cpiRows.length < 13) return null;
+      const latest = cpiRows[cpiRows.length - 1];
+      const target = new Date(latest.date); target.setFullYear(target.getFullYear() - 1);
+      const prior = [...cpiRows].reverse().find(r => Math.abs(new Date(r.date).getTime() - target.getTime()) < 45 * 24 * 3600 * 1000);
+      return prior && prior.value > 0 ? +(((latest.value - prior.value) / prior.value) * 100).toFixed(2) : null;
+    })();
+    const cpi = cpiYoy !== null
+      ? { value: cpiYoy, date: cpiRows[cpiRows.length - 1].date, source: `FRED ${cpiSeries} CPI index, y/y computed` }
+      : cpiAnnual
+        ? { value: cpiAnnual.value, date: cpiAnnual.year, source: "World Bank annual CPI" }
+        : null;
+    currencies[code] = {
+      policyRate,
+      policyRateDate: officialRate !== null && officialRate !== undefined ? new Date().toISOString().slice(0, 10) : change?.currentDate ?? null,
+      policySource: officialRate !== null && officialRate !== undefined ? "Official central bank API" : policySeries ? `FRED ${policySeries}` : null,
+      previousRate: change?.previous ?? null,
+      lastChangeBps: change?.changeBps ?? null,
+      lastChangeDate: change?.changeDate ?? null,
+      lastDecision: change ? (change.changeBps > 0 ? "Hike" : change.changeBps < 0 ? "Cut" : "Hold") : null,
+      cpi,
+      gdpGrowth: gdp ? { value: gdp.value, year: gdp.year, source: "World Bank annual GDP growth" } : null,
+      unemployment: unemployment ? { value: unemployment.value, year: unemployment.year, source: "World Bank annual unemployment" } : null,
+      realRate: policyRate !== null && cpi ? +(policyRate - cpi.value).toFixed(2) : null,
+    };
+  }));
+  const data = { currencies, fetchedAt: new Date().toISOString(), cached: false };
+  macroCache = { data, timestamp: Date.now() };
+  res.json(data);
+});
+
+// ── Volatility radar: ATR, realised vol, range expansion per pair ──────────
+let volCache: { data: any; timestamp: number } | null = null;
+const VOL_TTL = 5 * 60 * 1000;
+async function fetchYahooCandles(symbol: string, interval: string, range: string) {
+  const yahooSym = YAHOO_SYMBOL_MAP[symbol] ?? `${symbol}=X`;
+  for (const host of ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]) {
+    try {
+      const resp = await fetch(`https://${host}/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=${interval}&range=${range}`, {
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; JJNexusPro/2.0)", Accept: "application/json" },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json() as any;
+      const result = data?.chart?.result?.[0];
+      if (!result) continue;
+      const q = result.indicators?.quote?.[0] ?? {};
+      const candles = (result.timestamp ?? []).map((t: number, i: number) => ({
+        time: t, open: q.open?.[i], high: q.high?.[i], low: q.low?.[i], close: q.close?.[i],
+      })).filter((c: any) => [c.open, c.high, c.low, c.close].every((v: any) => typeof v === "number"));
+      if (candles.length) return candles;
+    } catch { continue; }
+  }
+  return [];
+}
+router.get("/volatility", async (_req, res) => {
+  if (volCache && Date.now() - volCache.timestamp < VOL_TTL) { res.json({ ...volCache.data, cached: true }); return; }
+  const pairs = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD", "NZDUSD", "GBPJPY", "BTCUSD"];
+  const pipSize = (p: string) => p === "XAUUSD" ? 0.1 : p === "BTCUSD" ? 1 : p.includes("JPY") ? 0.01 : 0.0001;
+  const results: any[] = [];
+  for (let i = 0; i < pairs.length; i += 5) {
+    await Promise.all(pairs.slice(i, i + 5).map(async pair => {
+      const [daily, hourly] = await Promise.all([
+        fetchYahooCandles(pair, "1d", "6mo"),
+        fetchYahooCandles(pair, "1h", "5d"),
+      ]);
+      if (daily.length < 30) return;
+      const trs = daily.slice(1).map((c: any, j: number) => Math.max(c.high - c.low, Math.abs(c.high - daily[j].close), Math.abs(c.low - daily[j].close)));
+      const atr14 = trs.slice(-14).reduce((a: number, b: number) => a + b, 0) / Math.min(14, trs.length);
+      const atrSeries = trs.map((_: number, j: number) => {
+        const window = trs.slice(Math.max(0, j - 13), j + 1);
+        return window.reduce((a: number, b: number) => a + b, 0) / window.length;
+      });
+      const atrPctile = Math.round(100 * atrSeries.filter((v: number) => v <= atr14).length / atrSeries.length);
+      const ranges = daily.map((c: any) => c.high - c.low);
+      const todayRange = ranges[ranges.length - 1];
+      const avgRange20 = ranges.slice(-21, -1).reduce((a: number, b: number) => a + b, 0) / Math.min(20, ranges.length - 1);
+      const returns = daily.slice(1).map((c: any, j: number) => Math.log(c.close / daily[j].close));
+      const mean = returns.slice(-20).reduce((a: number, b: number) => a + b, 0) / 20;
+      const realisedVol20 = Math.sqrt(returns.slice(-20).reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / 19) * Math.sqrt(252) * 100;
+      const hourlyRanges = hourly.slice(-24).map((c: any) => (c.high - c.low) / pipSize(pair));
+      const last = daily[daily.length - 1];
+      const prev = daily[daily.length - 2];
+      results.push({
+        pair,
+        price: last.close,
+        dayChangePct: +(((last.close - prev.close) / prev.close) * 100).toFixed(3),
+        atrPips: +(atr14 / pipSize(pair)).toFixed(1),
+        atrPercentile: atrPctile,
+        todayRangePips: +(todayRange / pipSize(pair)).toFixed(1),
+        rangeExpansion: avgRange20 > 0 ? +(todayRange / avgRange20).toFixed(2) : null,
+        realisedVol20Pct: +realisedVol20.toFixed(2),
+        hourlyHeatPips: hourlyRanges.length ? +Math.max(...hourlyRanges).toFixed(1) : null,
+        regime: atrPctile >= 80 ? "EXPANDING" : atrPctile >= 55 ? "ACTIVE" : atrPctile >= 30 ? "NORMAL" : "COMPRESSED",
+        candles: daily.length,
+      });
+    }));
+  }
+  results.sort((a, b) => b.atrPercentile - a.atrPercentile);
+  const data = { pairs: results, fetchedAt: new Date().toISOString(), source: "Yahoo Finance daily/hourly candles", cached: false };
+  volCache = { data, timestamp: Date.now() };
+  res.json(data);
+});
+
 // ── Official central bank API fetchers — free, no auth needed ─────────────────
 
 async function fetchECBRate(): Promise<number | null> {
   try {
-    const url = "https://data.ecb.europa.eu/api/data/FM/B.U2.EUR.4F.KR.MRR_FR.LEV?lastNObservations=1&format=jsondata";
+    const url = "https://data-api.ecb.europa.eu/service/data/FM/B.U2.EUR.4F.KR.MRR_FR.LEV?lastNObservations=1&format=jsondata";
     const resp = await fetch(url, {
       headers: { "Accept": "application/json", "User-Agent": "JJNexusPro/2.0" },
       signal: AbortSignal.timeout(8000),
@@ -941,7 +1185,9 @@ async function fetchSource(source: { name: string; url: string; category: string
       },
       signal: AbortSignal.timeout(source.timeout ?? 6000),
     });
-    if (!resp.ok) return [];
+    if (!resp.ok) {
+      return [];
+    }
     const xml = await resp.text();
     return parseXmlFeed(xml, source.name, source.category);
   } catch {

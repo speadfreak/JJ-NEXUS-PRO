@@ -8,6 +8,8 @@ import {
   Timer, Heart, Map, Star, ChevronRight, RefreshCcw
 } from 'lucide-react';
 import { GlowCard, StatBadge, SectionHeader } from '../components/shared/GlowCard';
+import { loadConfluenceContext, type ConfluenceContext } from '@/utils/confluenceContext';
+import { analyzeMsnr, type MsnrAnalysis } from '@/utils/msnrEngine';
 
 const ICON_MAP: Record<string, any> = {
   Brain, Activity, Zap, TrendingUp, Calendar, Target, Crosshair, Layers,
@@ -83,6 +85,8 @@ const INITIAL_NODES: NodeData[] = [
   { id: 'funded', label: 'Funded Account', icon: 'Award', group: 'FUNDED', x: -260, y: 320, vx: 0, vy: 0, liveData: true, route: '/funded-account' },
   { id: 'discipline', label: 'Discipline', icon: 'Shield', group: 'MASTERY', x: 180, y: 320, vx: 0, vy: 0, liveData: false, route: '/discipline-tracker' },
   { id: 'market-mechanics', label: 'Market Mech.', icon: 'Cpu', group: 'MASTERY', x: 300, y: 340, vx: 0, vy: 0, liveData: false, route: '/market-mechanics' },
+  { id: 'api-connections', label: 'API Connections', icon: 'Zap', group: 'MAIN', x: 260, y: 60, vx: 0, vy: 0, liveData: true, route: '/api-connections' },
+  { id: 'neural-brain', label: 'Neural Brain', icon: 'Brain', group: 'AI TOOLS', x: 0, y: -320, vx: 0, vy: 0, liveData: true, route: '/neural-brain-map' },
 ];
 
 const EDGES: EdgeData[] = [
@@ -115,15 +119,15 @@ const EDGES: EdgeData[] = [
   { source: 'dashboard', target: 'morning-briefing', label: 'Dashboard triggers briefing' },
   { source: 'dashboard', target: 'watchlist', label: 'Dashboard loads watchlist' },
   { source: 'alchemist', target: 'trade-setup-scanner', label: 'Alchemist generates setups' },
+  { source: 'currency-heatmap', target: 'alchemist', label: 'Strength confluence feeds Alchemist' },
+  { source: 'fundamental-analysis', target: 'alchemist', label: 'Macro scores confluence analysis' },
+  { source: 'economic-calendar', target: 'alchemist', label: 'Surprise engine feeds chat context' },
+  { source: 'api-connections', target: 'journal', label: 'Exness sync feeds journal' },
+  { source: 'api-connections', target: 'backtest', label: 'Broker trades merge into backtester' },
+  { source: 'neural-brain', target: 'dashboard', label: 'Live intel summarised' },
 ];
 
-const AI_SUGGESTIONS = [
-  { icon: 'Target', text: 'Journal shows 73% win rate on XAUUSD London Open — connect to Kill Zone Sniper for automated entries', priority: 'high' },
-  { icon: 'Calendar', text: 'Calendar has 3 high-impact events today — Morning Briefing is pre-loaded with volatility forecasts', priority: 'high' },
-  { icon: 'Zap', text: 'Divergence Detector found 2 bearish divergences on EURUSD — Setup Scanner can auto-generate entry plans', priority: 'medium' },
-  { icon: 'Brain', text: 'Quant Lab model accuracy improved 12% this week — Order Flow signals are now more reliable', priority: 'medium' },
-  { icon: 'TrendingUp', text: 'Performance Analytics detects consistent profitability in Asian session — Session Oracle confirms pattern', priority: 'low' },
-];
+const AI_SUGGESTIONS: Array<{ icon: string; text: string; priority: string }> = [];
 
 export default function NeuralBrainMap() {
   const [, navigate] = useLocation();
@@ -145,6 +149,29 @@ export default function NeuralBrainMap() {
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
   const [showSuggestions, setShowSuggestions] = useState(true);
   const [svgSize, setSvgSize] = useState({ w: 800, h: 600 });
+  const [confluenceCtx, setConfluenceCtx] = useState<ConfluenceContext | null>(null);
+  const [goldMsnr, setGoldMsnr] = useState<MsnrAnalysis | null>(null);
+  const [journalStats, setJournalStats] = useState<any>(null);
+  const [groupFilter, setGroupFilter] = useState<string>('ALL');
+  useEffect(() => {
+    loadConfluenceContext().then(setConfluenceCtx).catch(() => {});
+    analyzeMsnr('XAUUSD', 'H4').then(setGoldMsnr).catch(() => {});
+    fetch('/api/journal/stats').then(r => r.ok ? r.json() : null).then(setJournalStats).catch(() => {});
+  }, []);
+  const liveSuggestions = useMemo(() => {
+    const out: Array<{ icon: string; text: string; priority: string }> = [];
+    if (confluenceCtx) {
+      const sorted = [...confluenceCtx.currencies].sort((a, b) => b.score - a.score);
+      out.push({ icon: 'TrendingUp', priority: 'high', text: `Strongest ${sorted[0].code} (${sorted[0].score >= 0 ? '+' : ''}${sorted[0].score}) vs weakest ${sorted[sorted.length - 1].code} (${sorted[sorted.length - 1].score}) — heatmap differential is the day's cleanest fundamental trend.` });
+      const next = confluenceCtx.upcomingHigh[0];
+      if (next) out.push({ icon: 'Calendar', priority: next.hoursAway <= 6 ? 'high' : 'medium', text: `Next HIGH risk: ${next.country} ${next.title} in ~${next.hoursAway}h — Morning Briefing + Econ Calendar nodes are armed.` });
+      const gold = confluenceCtx.pairBias('XAUUSD');
+      out.push({ icon: 'Brain', priority: 'medium', text: `Gold fundamental ${gold.bias} (${gold.score}). ${gold.detail}` });
+    }
+    if (goldMsnr) out.push({ icon: 'Target', priority: goldMsnr.pattern !== 'NONE' ? 'high' : 'medium', text: `Gold MSNR H4: ${goldMsnr.storyline}` });
+    if (journalStats?.totalTrades > 0) out.push({ icon: 'Award', priority: 'low', text: `Journal: ${journalStats.totalTrades} trades, ${Math.round(journalStats.winRate ?? 0)}% win rate, ${journalStats.netPips >= 0 ? '+' : ''}${Number(journalStats.netPips ?? 0).toFixed(1)} net pips — Performance + Health Report nodes updated.` });
+    return out.length ? out : AI_SUGGESTIONS;
+  }, [confluenceCtx, goldMsnr, journalStats]);
 
   const nodeMap = useMemo(() => {
     const m: Record<string, NodeData> = {};
@@ -178,11 +205,7 @@ export default function NeuralBrainMap() {
   }, [nodes, searchQuery]);
 
   useEffect(() => {
-    const statuses = ['Learning', 'Analyzing', 'Optimizing', 'Scanning', 'Processing'];
-    const interval = setInterval(() => {
-      setBrainStatus(statuses[Math.floor(Math.random() * statuses.length)]);
-      setSyncTime(Date.now());
-    }, 3000);
+    const interval = setInterval(() => setSyncTime(Date.now()), 3000);
     return () => clearInterval(interval);
   }, []);
 
@@ -392,7 +415,7 @@ export default function NeuralBrainMap() {
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5">
             <Activity className="w-3 h-3 text-purple-400 animate-pulse" />
-            <span className="text-purple-400 text-xs font-bold uppercase tracking-wider">{brainStatus}</span>
+            <span className="text-purple-400 text-xs font-bold uppercase tracking-wider">{confluenceCtx ? `Confluence live · ${confluenceCtx.currencies.length} currencies` : 'Loading confluence…'}</span>
           </div>
           <div className="h-4 w-px bg-[rgba(212,175,55,0.2)]" />
           <span className="text-[#555] text-xs">Sync: {formatSyncTime(syncTime)}</span>
@@ -422,6 +445,24 @@ export default function NeuralBrainMap() {
             </button>
           )}
         </div>
+      </div>
+
+      {/* Live intel strip + group filter */}
+      <div className="px-4 py-2 border-b border-[rgba(212,175,55,0.08)] bg-black/30 shrink-0 z-10 flex flex-wrap items-center gap-1.5">
+        {['ALL', ...Object.keys(GROUP_COLORS)].map(g => (
+          <button key={g} onClick={() => { setGroupFilter(g); setSearchQuery(g === 'ALL' ? '' : g); }}
+            className={`px-2 py-1 rounded-full text-[9px] font-black border transition-colors ${groupFilter === g ? 'bg-[rgba(212,175,55,0.2)] text-[var(--gold)] border-[rgba(212,175,55,0.5)]' : 'text-gray-500 border-white/10 hover:text-white'}`}>
+            {g}
+          </button>
+        ))}
+        <span className="mx-1 h-4 w-px bg-[rgba(212,175,55,0.2)]" />
+        {(confluenceCtx?.currencies ?? []).map(c => (
+          <span key={c.code} className={`px-1.5 py-0.5 rounded text-[9px] font-black ${c.score >= 15 ? 'text-emerald-300 bg-emerald-500/10' : c.score <= -15 ? 'text-red-300 bg-red-500/10' : 'text-yellow-300 bg-yellow-500/10'}`}>
+            {c.code} {c.score >= 0 ? '+' : ''}{c.score}
+          </span>
+        ))}
+        {goldMsnr && <span className="px-1.5 py-0.5 rounded text-[9px] font-black text-white bg-white/10">🇲🇾 Gold {goldMsnr.trend} · {goldMsnr.pattern}</span>}
+        {confluenceCtx?.upcomingHigh[0] && <span className="px-1.5 py-0.5 rounded text-[9px] font-bold text-red-300 bg-red-500/10">⚠ {confluenceCtx.upcomingHigh[0].country} {confluenceCtx.upcomingHigh[0].title} ~{confluenceCtx.upcomingHigh[0].hoursAway}h</span>}
       </div>
 
       {/* Main Content */}
@@ -810,7 +851,7 @@ export default function NeuralBrainMap() {
                 <SectionHeader title="AI Neural Insights" badge="Live" icon={Brain} />
 
                 <div className="space-y-3 mt-2">
-                  {AI_SUGGESTIONS.map((sug, i) => {
+                  {liveSuggestions.map((sug, i) => {
                     const SugIcon = ICON_MAP[sug.icon] || Sparkles;
                     const priorityColor = sug.priority === 'high' ? '#ef4444' : sug.priority === 'medium' ? '#f59e0b' : '#22c55e';
                     return (

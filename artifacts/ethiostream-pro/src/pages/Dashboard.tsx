@@ -557,61 +557,84 @@ function KillZoneTimer() {
   );
 }
 
-// ── Volatility Radar ─────────────────────────────────────────────────────────
+// ── Volatility Radar — real ATR / realised vol / range expansion ──────────
 function VolatilityRadar({ prices }: { prices: Record<string, number> }) {
-  const pairs = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USDCHF'];
-  const [prevPrices, setPrevPrices] = useState<Record<string, number>>({});
-  const [moves, setMoves] = useState<Record<string, number>>({});
-
-  useEffect(() => {
-    setMoves(prev => {
-      const next = { ...prev };
-      for (const p of pairs) {
-        if (prevPrices[p] && prices[p]) {
-          const delta = Math.abs(prices[p] - prevPrices[p]);
-          const pipSize = p === 'XAUUSD' ? 0.1 : p.includes('JPY') ? 0.01 : 0.0001;
-          const pips = delta / pipSize;
-          // EMA smoothing
-          next[p] = (prev[p] || 0) * 0.7 + pips * 0.3;
-        }
-      }
-      return next;
-    });
-    setPrevPrices(prices);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prices]);
-
-  const maxMove = Math.max(...Object.values(moves), 0.5);
-
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [shared, setShared] = useState('');
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/proxy/volatility');
+      if (res.ok) setData(await res.json());
+    } catch {} finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); const id = setInterval(load, 5 * 60_000); return () => clearInterval(id); }, [load]);
+  const pairs: any[] = data?.pairs ?? [];
+  const hottest = pairs[0];
+  const share = async () => {
+    const text = `JJ NEXUS PRO — Volatility Radar\n${pairs.map(p => `${p.pair} ${p.regime} · ATR ${p.atrPips}p (${p.atrPercentile}th %ile) · range x${p.rangeExpansion} · realised vol ${p.realisedVol20Pct}%`).join('\n')}`;
+    try {
+      if (navigator.share) await navigator.share({ title: 'Volatility Radar', text });
+      else await navigator.clipboard.writeText(text);
+      setShared('Shared ✓');
+    } catch {}
+    window.setTimeout(() => setShared(''), 2000);
+  };
+  const regimeColor = (r: string) => r === 'EXPANDING' ? '#ef4444' : r === 'ACTIVE' ? '#f97316' : r === 'NORMAL' ? '#D4AF37' : '#06b6d4';
   return (
-    <div className="border border-[rgba(212,175,55,0.2)] rounded-lg bg-[hsl(var(--card))] p-4 flex flex-col gap-3 group hover:border-[var(--gold)] transition-colors">
-      <div className="flex items-center gap-2">
+    <div className="border border-[rgba(212,175,55,0.25)] rounded-xl bg-[hsl(var(--card))] p-4 flex flex-col gap-3 group hover:border-[var(--gold)] transition-colors">
+      <div className="flex items-center gap-2 flex-wrap">
         <Activity className="w-4 h-4 text-[var(--gold)]" />
         <h3 className="text-sm font-semibold text-[var(--gold)] uppercase tracking-wider font-serif">Volatility Radar</h3>
-        <span className="flex items-center gap-1 ml-auto">
-          <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-          <span className="text-[10px] text-green-400">Live</span>
+        {hottest && <span className="text-[9px] font-black px-2 py-0.5 rounded-full border" style={{ color: regimeColor(hottest.regime), borderColor: `${regimeColor(hottest.regime)}66`, background: `${regimeColor(hottest.regime)}14` }}>
+          🔥 {hottest.pair} {hottest.regime} · {hottest.atrPercentile}th %ile
+        </span>}
+        <span className="flex items-center gap-1.5 ml-auto">
+          {shared && <span className="text-[9px] font-bold text-emerald-400">{shared}</span>}
+          <button onClick={share} className="p-1.5 rounded border border-[rgba(212,175,55,0.3)] text-[var(--gold)] hover:bg-[rgba(212,175,55,0.1)]" title="Share volatility radar"><Share2 className="w-3 h-3" /></button>
+          <button onClick={load} disabled={loading} className="p-1.5 rounded border border-[rgba(212,175,55,0.3)] text-[var(--gold)] hover:bg-[rgba(212,175,55,0.1)] disabled:opacity-50" title="Refresh">
+            <RefreshCcw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <span className="flex items-center gap-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
+            <span className="text-[10px] text-green-400">Live</span>
+          </span>
         </span>
       </div>
-      <div className="flex flex-col gap-2">
-        {pairs.map(pair => {
-          const v = moves[pair] || 0;
-          const pct = maxMove > 0 ? (v / maxMove) * 100 : 0;
-          const isHot = pct > 70;
-          const color = isHot ? '#ef4444' : pct > 40 ? '#f97316' : pct > 20 ? '#D4AF37' : '#555';
-          return (
-            <div key={pair} className="flex items-center gap-2">
-              <span className="text-xs font-mono font-bold w-16 shrink-0" style={{ color: isHot ? '#ef4444' : '#888' }}>{pair}</span>
-              <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ background: 'rgba(0,0,0,0.4)' }}>
-                <motion.div className="h-full rounded-full" animate={{ width: `${pct}%` }} transition={{ duration: 0.6 }}
-                  style={{ background: `linear-gradient(90deg, ${color}55, ${color})` }} />
+      {pairs.length === 0 ? (
+        <p className="text-[11px] text-gray-600 py-4 text-center">{loading ? 'Scanning ATR across 10 pairs…' : 'Volatility feed unavailable — hit refresh.'}</p>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          {pairs.map((p: any) => {
+            const color = regimeColor(p.regime);
+            return (
+              <div key={p.pair} className="rounded-lg px-2 py-1.5 border border-white/[0.04] bg-black/30">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-mono font-black w-16 shrink-0 text-white">{p.pair}</span>
+                  <span className="text-[8px] font-black px-1.5 py-0.5 rounded shrink-0" style={{ color, background: `${color}18` }}>{p.regime}</span>
+                  <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ background: 'rgba(0,0,0,0.45)' }}>
+                    <motion.div className="h-full rounded-full" animate={{ width: `${p.atrPercentile}%` }} transition={{ duration: 0.7 }}
+                      style={{ background: `linear-gradient(90deg, ${color}55, ${color})`, boxShadow: p.atrPercentile > 75 ? `0 0 6px ${color}` : 'none' }} />
+                  </div>
+                  <span className="text-[10px] font-mono font-bold w-14 text-right shrink-0" style={{ color }}>{p.atrPips}p ATR</span>
+                </div>
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[9px] text-gray-500 font-mono pl-[4.5rem]">
+                  <span>range {p.todayRangePips}p ×{p.rangeExpansion ?? '—'}</span>
+                  <span>realised {p.realisedVol20Pct}%</span>
+                  <span>day {p.dayChangePct >= 0 ? '+' : ''}{p.dayChangePct}%</span>
+                  <span>1H heat {p.hourlyHeatPips ?? '—'}p</span>
+                  {prices[p.pair] ? <span className="text-gray-400">{formatPriceForSymbol(p.pair, prices[p.pair])}</span> : null}
+                </div>
               </div>
-              <span className="text-[10px] font-mono w-10 text-right shrink-0" style={{ color }}>{v.toFixed(1)}p</span>
-            </div>
-          );
-        })}
-      </div>
-      <p className="text-[9px] text-gray-700 text-center">Pip movement velocity · last 30s</p>
+            );
+          })}
+        </div>
+      )}
+      <p className="text-[9px] text-gray-700 text-center">
+        ATR(14) percentile vs 6 months · range vs 20-day average · 20-day realised vol annualised
+        {data?.fetchedAt ? ` · ${new Date(data.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+      </p>
     </div>
   );
 }
