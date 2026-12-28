@@ -39,32 +39,59 @@ export function ArvisAssistant() {
   const draggedRef = useRef(false);
   messagesRef.current = messages;
 
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const speakQueueRef = useRef<string[]>([]);
+  const stopSpeaking = useCallback(() => {
+    speakQueueRef.current = [];
+    if (audioRef.current) { audioRef.current.pause(); audioRef.current.src = ''; }
+    window.speechSynthesis?.cancel();
+    window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
+  }, []);
   const speak = useCallback((text: string) => {
-    if (muted || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const clean = text.replace(/[*#`_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 1400);
-    // Sentence chunks prevent the scratchy long-utterance cutoff in Chrome
-    const chunks = clean.match(/[^.!?]+[.!?]+["']?|[^.!?]+$/g)?.map(c => c.trim()).filter(Boolean) ?? [clean];
-    const voices = window.speechSynthesis.getVoices();
-    const preferred = [
-      /microsoft aria.*natural/i, /microsoft jenny.*natural/i, /google us english/i,
-      /microsoft zira/i, /samantha/i, /google uk english female/i, /aria/i, /jenny/i, /female/i,
-    ];
-    let voice: SpeechSynthesisVoice | undefined;
-    for (const pattern of preferred) { voice = voices.find(v => pattern.test(v.name)); if (voice) break; }
-    if (!voice) voice = voices.find(v => v.lang === 'en-US') || voices.find(v => v.lang.startsWith('en'));
-    window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'duck' } }));
-    chunks.forEach((chunk, i) => {
-      const utter = new SpeechSynthesisUtterance(chunk);
-      if (voice) utter.voice = voice;
-      utter.rate = 0.98; utter.pitch = 1.02; utter.volume = 1;
-      if (i === chunks.length - 1) {
-        utter.onend = () => window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
-        utter.onerror = utter.onend;
+    if (muted) return;
+    stopSpeaking();
+    const clean = text.replace(/[*#`_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 1600);
+    const sentences = clean.match(/[^.!?]+[.!?]+["']?|[^.!?]+$/g)?.map(c => c.trim()).filter(Boolean) ?? [clean];
+    const chunks: string[] = [];
+    for (const sentence of sentences) {
+      if (sentence.length <= 190) chunks.push(sentence);
+      else {
+        let rest = sentence;
+        while (rest.length > 190) {
+          const cut = rest.lastIndexOf(' ', 190);
+          chunks.push(rest.slice(0, cut > 60 ? cut : 190));
+          rest = rest.slice(cut > 60 ? cut + 1 : 190);
+        }
+        if (rest) chunks.push(rest);
       }
-      window.speechSynthesis.speak(utter);
-    });
-  }, [muted]);
+    }
+    speakQueueRef.current = chunks;
+    window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'duck' } }));
+    const playNext = () => {
+      const next = speakQueueRef.current.shift();
+      if (!next) {
+        window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'unduck' } }));
+        return;
+      }
+      // Prefetch the following chunk while this one plays = zero gap
+      const upcoming = speakQueueRef.current[0];
+      if (upcoming) { const pre = new Audio(`/api/proxy/tts?text=${encodeURIComponent(upcoming)}`); pre.preload = 'auto'; }
+      const audio = new Audio(`/api/proxy/tts?text=${encodeURIComponent(next)}`);
+      audioRef.current = audio;
+      audio.onended = playNext;
+      audio.onerror = () => {
+        // Fallback to browser voice only if neural voice unreachable
+        if ('speechSynthesis' in window) {
+          const utter = new SpeechSynthesisUtterance(next);
+          utter.rate = 1.0;
+          utter.onend = playNext;
+          window.speechSynthesis.speak(utter);
+        } else playNext();
+      };
+      audio.play().catch(() => playNext());
+    };
+    playNext();
+  }, [muted, stopSpeaking]);
 
   const push = useCallback((role: Msg['role'], content: string) => {
     setMessages(prev => {
@@ -165,38 +192,62 @@ export function ArvisAssistant() {
   return (
     <>
       {/* Floating orb */}
-      <motion.button
-        drag
-        dragMomentum={false}
-        dragElastic={0.08}
-        onDragStart={() => { draggedRef.current = true; }}
-        onDragEnd={(_, info) => {
-          const x = Math.min(Math.max(info.point.x - 28, 4), window.innerWidth - 60);
-          const y = Math.min(Math.max(info.point.y - 28, 4), window.innerHeight - 60);
-          setOrbPos({ x, y });
-          localStorage.setItem('arvis_orb_pos', JSON.stringify({ x, y }));
-          window.setTimeout(() => { draggedRef.current = false; }, 120);
+      <button
+        onPointerDown={e => {
+          const startX = e.clientX; const startY = e.clientY;
+          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const offsetX = startX - rect.left; const offsetY = startY - rect.top;
+          draggedRef.current = false;
+          const move = (ev: PointerEvent) => {
+            if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) > 6) draggedRef.current = true;
+            if (!draggedRef.current) return;
+            const x = Math.min(Math.max(ev.clientX - offsetX, 4), window.innerWidth - 60);
+            const y = Math.min(Math.max(ev.clientY - offsetY, 4), window.innerHeight - 60);
+            setOrbPos({ x, y });
+          };
+          const up = (ev: PointerEvent) => {
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+            if (draggedRef.current) {
+              const x = Math.min(Math.max(ev.clientX - offsetX, 4), window.innerWidth - 60);
+              const y = Math.min(Math.max(ev.clientY - offsetY, 4), window.innerHeight - 60);
+              setOrbPos({ x, y });
+              localStorage.setItem('arvis_orb_pos', JSON.stringify({ x, y }));
+              window.setTimeout(() => { draggedRef.current = false; }, 150);
+            }
+          };
+          window.addEventListener('pointermove', move);
+          window.addEventListener('pointerup', up);
         }}
         onClick={() => { if (!draggedRef.current) setOpen(v => !v); }}
         aria-label="Open Arvis voice assistant (drag me anywhere)"
-        title="Arvis — drag me anywhere"
-        className="fixed z-[9995] w-14 h-14 rounded-full flex items-center justify-center shadow-2xl cursor-grab active:cursor-grabbing touch-none"
-        style={orbPos
-          ? { left: orbPos.x, top: orbPos.y, background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 45%, #7a5c00)', border: '2px solid rgba(255,215,0,0.7)', boxShadow: listening ? '0 0 32px rgba(34,197,94,0.8)' : '0 0 24px rgba(212,175,55,0.55)' }
-          : { right: 20, bottom: 20, background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 45%, #7a5c00)', border: '2px solid rgba(255,215,0,0.7)', boxShadow: listening ? '0 0 32px rgba(34,197,94,0.8)' : '0 0 24px rgba(212,175,55,0.55)' }}
-        animate={{ scale: listening ? [1, 1.12, 1] : [1, 1.04, 1] }}
-        transition={{ duration: listening ? 0.7 : 2.4, repeat: Infinity }}
+        title="Arvis — drag me anywhere, tap to open"
+        className="fixed w-14 h-14 rounded-full flex items-center justify-center shadow-2xl cursor-grab active:cursor-grabbing touch-none select-none"
+        style={{
+          zIndex: 2147483000,
+          ...(orbPos ? { left: orbPos.x, top: orbPos.y } : { right: 20, bottom: 20 }),
+          background: 'radial-gradient(circle at 35% 30%, #f6d365, #D4AF37 45%, #7a5c00)',
+          border: '2px solid rgba(255,215,0,0.8)',
+          boxShadow: listening ? '0 0 36px rgba(34,197,94,0.9)' : '0 0 28px rgba(212,175,55,0.65)',
+        }}
       >
-        {listening ? <Radio className="w-6 h-6 text-black" /> : <Sparkles className="w-6 h-6 text-black" />}
-        <span className="absolute -bottom-1 -right-1 text-[8px] font-black bg-black text-[var(--gold)] px-1.5 py-0.5 rounded-full border border-[rgba(212,175,55,0.5)]">ARVIS</span>
-      </motion.button>
+        {listening ? <Radio className="w-6 h-6 text-black pointer-events-none" /> : <Sparkles className="w-6 h-6 text-black pointer-events-none" />}
+        <span className="absolute -bottom-1 -right-1 text-[8px] font-black bg-black text-[var(--gold)] px-1.5 py-0.5 rounded-full border border-[rgba(212,175,55,0.5)] pointer-events-none">ARVIS</span>
+      </button>
 
       <AnimatePresence>
         {open && (
           <motion.div
             initial={{ opacity: 0, y: 24, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 24, scale: 0.97 }}
-            className="fixed bottom-24 right-3 z-[9994] rounded-2xl overflow-hidden flex flex-col"
-            style={{ width: 'min(430px, calc(100vw - 24px))', height: 'min(620px, 78vh)', background: 'linear-gradient(170deg, rgba(12,10,2,0.98), rgba(4,4,8,0.98))', border: '1px solid rgba(212,175,55,0.45)', boxShadow: '0 24px 60px rgba(0,0,0,0.7), 0 0 32px rgba(212,175,55,0.15)' }}
+            className="fixed rounded-2xl overflow-hidden flex flex-col"
+            style={{
+              zIndex: 2147482999,
+              width: 'min(430px, calc(100vw - 24px))',
+              height: 'min(620px, 78vh)',
+              left: orbPos ? Math.min(Math.max(orbPos.x - 370, 8), Math.max(window.innerWidth - 442, 8)) : undefined,
+              top: orbPos ? Math.min(Math.max(orbPos.y - 640, 8), Math.max(window.innerHeight - 640, 8)) : undefined,
+              right: orbPos ? undefined : 12,
+              bottom: orbPos ? undefined : 96, background: 'linear-gradient(170deg, rgba(12,10,2,0.98), rgba(4,4,8,0.98))', border: '1px solid rgba(212,175,55,0.45)', boxShadow: '0 24px 60px rgba(0,0,0,0.7), 0 0 32px rgba(212,175,55,0.15)' }}
             role="dialog" aria-label="Arvis assistant"
           >
             <div className="flex items-center gap-2 px-4 py-3 border-b border-[rgba(212,175,55,0.2)] shrink-0">
@@ -243,7 +294,7 @@ export function ArvisAssistant() {
               onSubmit={e => { e.preventDefault(); handleCommand(input); setInput(''); }}
               className="flex items-center gap-2 p-3 border-t border-[rgba(212,175,55,0.2)] shrink-0"
             >
-              <button type="button" onClick={listening ? () => recognitionRef.current?.stop() : () => { window.speechSynthesis?.cancel(); startListening(); }}
+              <button type="button" onClick={listening ? () => recognitionRef.current?.stop() : () => { stopSpeaking(); startListening(); }}
                 aria-label={listening ? 'Stop listening' : 'Talk to Arvis'}
                 className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-all ${listening ? 'bg-emerald-500 text-black shadow-[0_0_18px_rgba(34,197,94,0.7)]' : 'bg-[var(--gold)] text-black hover:bg-yellow-300'}`}>
                 {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}

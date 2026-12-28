@@ -721,6 +721,36 @@ Rules:
 
 
 
+
+// ── Arvis neural voice: fast TTS proxy with cache ──────────────────────────
+const ttsCache = new Map<string, { buf: Buffer; at: number }>();
+router.get("/tts", async (req, res) => {
+  const text = String(req.query.text || "").slice(0, 220).trim();
+  if (!text) { res.status(400).json({ error: "text required" }); return; }
+  const cached = ttsCache.get(text);
+  if (cached && Date.now() - cached.at < 24 * 3600 * 1000) {
+    res.setHeader("Content-Type", "audio/mpeg");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.send(cached.buf);
+    return;
+  }
+  try {
+    const resp = await fetch(
+      `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q=${encodeURIComponent(text)}`,
+      { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36" }, signal: AbortSignal.timeout(10000) },
+    );
+    if (!resp.ok) { res.status(502).json({ error: `TTS upstream ${resp.status}` }); return; }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (ttsCache.size > 300) ttsCache.clear();
+    ttsCache.set(text, { buf, at: Date.now() });
+    res.setHeader("Content-Type", "audio/mpeg");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.send(buf);
+  } catch (e: any) {
+    res.status(502).json({ error: e.message || "TTS failed" });
+  }
+});
+
 // ── YouTube playlist import (no API key): parse public playlist page ───────
 router.get("/youtube-playlist", async (req, res) => {
   const raw = String(req.query.id || req.query.url || "");

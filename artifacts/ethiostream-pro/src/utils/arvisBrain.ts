@@ -39,9 +39,17 @@ function aiKeys(): Record<string, string> {
   return keys;
 }
 
+let ctxCache: { at: number; ctx: any } | null = null;
+async function cachedContext() {
+  if (ctxCache && Date.now() - ctxCache.at < 90_000) return ctxCache.ctx;
+  const ctx = await loadConfluenceContext().catch(() => null);
+  if (ctx) ctxCache = { at: Date.now(), ctx };
+  return ctx;
+}
+
 export async function arvisBrief(kind: 'plan' | 'brief' | 'market'): Promise<string> {
   const [ctx, msnr] = await Promise.all([
-    loadConfluenceContext().catch(() => null),
+    cachedContext(),
     analyzeMsnr('XAUUSD', 'H4').catch(() => null),
   ]);
   const hour = new Date().getHours();
@@ -65,7 +73,7 @@ export async function arvisBrief(kind: 'plan' | 'brief' | 'market'): Promise<str
 }
 
 async function askAI(question: string, history: Array<{ role: string; content: string }>): Promise<string> {
-  const ctx = await loadConfluenceContext().catch(() => null);
+  const ctx = await cachedContext();
   const context = ctx ? ctx.brief('XAUUSD') : 'Live confluence data unavailable.';
   const res = await fetch('/api/alchemist/chat', {
     method: 'POST',
