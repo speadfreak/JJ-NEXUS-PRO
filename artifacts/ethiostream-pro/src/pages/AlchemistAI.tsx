@@ -434,7 +434,7 @@ export default function AlchemistAI() {
         const context = `[${pair} ${timeframe}${livePrice > 0 ? ` · live price ${formatPriceForSymbol(pair, livePrice)}` : ''}]\n\n${liveContextBlock()}\n\nUSER QUESTION: ${input}`;
         const response = await fetch('/api/alchemist/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAIHeaders(),
           body: JSON.stringify({
             model: 'alchemist',
             messages: [...chatMessages.filter(message => message.id !== 'welcome').map(message => ({ role: message.role, content: message.content })), { role: 'user', content: context }],
@@ -446,8 +446,9 @@ export default function AlchemistAI() {
         if (!response.ok) throw new Error(data.error || 'Alchemist request failed');
         setChatMessages(prev => [...prev, { id: `alchemist-${Date.now()}`, role: 'assistant', content: data.response || 'No response returned.' }]);
         setLastLatency(data.latency ?? Math.round(performance.now() - started));
-        setActiveProvider(data.model === 'claude' ? 'Claude · Fallback' : 'Alchemist AI · Custom');
-        setAlchemistStatus(data.model === 'claude' ? 'offline' : 'online');
+        const providerLabels: Record<string, string> = { alchemist: 'Alchemist AI · Custom', claude: 'Claude · Fallback', groq: 'Groq · GPT-OSS 120B', grok: 'Grok · xAI', openrouter: 'OpenRouter', github: 'GitHub Models' };
+        setActiveProvider(providerLabels[data.model ?? ''] ?? 'Alchemist AI');
+        setAlchemistStatus('online');
         setMemoryCount(prev => prev + 1);
       } catch (error) {
         setChatMessages(prev => [...prev, { id: `alchemist-error-${Date.now()}`, role: 'assistant', content: `⚠️ ${error instanceof Error ? error.message : 'Alchemist request failed'}` }]);
