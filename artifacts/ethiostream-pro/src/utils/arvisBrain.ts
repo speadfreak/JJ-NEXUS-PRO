@@ -17,6 +17,11 @@ export const ARVIS_ROUTES: Record<string, string> = {
   teleprompter: '/teleprompter', 'war room': '/war-room', telegram: '/telegram-bot',
   discipline: '/discipline', seasonality: '/seasonality', scanner: '/scanner',
   'ghost copilot': '/ghost-copilot', 'session oracle': '/session-oracle', 'sniper alerts': '/sniper-alerts',
+  'chart tools': '/chart-tools', 'market mechanics': '/market-mechanics',
+  'mtf map': '/mtf-map', 'confluence map': '/mtf-map', 'multi timeframe map': '/mtf-map',
+  'backtest replay': '/backtest-replay', replay: '/backtest-replay',
+  'smart kill zone': '/smart-kill-zone', 'session replay': '/session-replay',
+  'liquidity heatmap': '/liquidity-heatmap',
 };
 
 export interface ArvisTodo { id: string; text: string; done: boolean; createdAt: number }
@@ -104,9 +109,11 @@ export async function runArvisCommand(raw: string, history: Array<{ role: string
     || lower.match(/open\s+(?:the\s+)?(.+?)\s+tab$/);
   if (clickMatch) {
     const target = clickMatch[1].trim();
-    const els = Array.from(document.querySelectorAll<HTMLElement>('button, a, [role="tab"]'));
-    const el = els.find(e => (e.textContent || '').trim().toLowerCase() === target)
-      || els.find(e => (e.textContent || '').trim().toLowerCase().includes(target));
+    const els = Array.from(document.querySelectorAll<HTMLElement>('button, a, [role="tab"]'))
+      .filter(e => e.offsetParent !== null && !e.hasAttribute('disabled') && e.getAttribute('aria-hidden') !== 'true');
+    const label = (e: HTMLElement) => (e.textContent || '').trim().toLowerCase();
+    const el = els.find(e => label(e) === target)
+      || els.filter(e => label(e).includes(target)).sort((a, b) => label(a).length - label(b).length)[0];
     if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.click(); return { text: `Done, Joseph. I clicked ${target} for you.` }; }
     return { text: `I cannot see a ${target} button on this page. Tell me which page it is on and I will take you there first.` };
   }
@@ -125,10 +132,13 @@ export async function runArvisCommand(raw: string, history: Array<{ role: string
     return { text: 'Opening your journal. Say sync trades again and I will press it.' };
   }
 
+  // Music studio is a panel, not a route — handle before navigation swallows it
+  if (/open (the )?(music|music studio|music player)/.test(lower)) { window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'open' } })); return { text: 'Music studio open. Paste a YouTube playlist link there and I will save it for you.' }; }
+
   // Navigation
   const navMatch = lower.match(/(?:open|go to|show|take me to|navigate to)\s+(.+)/);
   if (navMatch) {
-    const target = navMatch[1].replace(/ page$/, '').trim();
+    const target = navMatch[1].replace(/^the /, '').replace(/ page$/, '').replace(/[.!?]+$/, '').trim();
     const route = ARVIS_ROUTES[target] || Object.entries(ARVIS_ROUTES).find(([k]) => target.includes(k))?.[1];
     if (route) { navigate(route); return { text: `Opening ${target} now, Joseph.`, action: `navigate:${route}` }; }
     return { text: `I could not find a page called ${target}. Try dashboard, alchemist, journal, calendar, heatmap, or brain map.` };
@@ -141,8 +151,6 @@ export async function runArvisCommand(raw: string, history: Array<{ role: string
   if (/previous (song|track)|last song/.test(lower)) { window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'prev' } })); return { text: 'Previous track.' }; }
   const volMatch = lower.match(/volume (?:to )?(\d{1,3})/);
   if (volMatch) { const v = Math.min(100, Number(volMatch[1])); window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'volume', value: v / 100 } })); return { text: `Volume set to ${v} percent.` }; }
-  if (/open (the )?music/.test(lower)) { window.dispatchEvent(new CustomEvent('jj-music', { detail: { action: 'open' } })); return { text: 'Music studio open. Paste a YouTube playlist link there and I will save it for you.' }; }
-
   // Todos
   const todoAdd = lower.match(/(?:add|create|new) (?:a )?task[: ]+(.+)/) || lower.match(/remind me to (.+)/);
   if (todoAdd) {
